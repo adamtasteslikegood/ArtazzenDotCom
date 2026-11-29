@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `/sitemap.xml` lists each approved artwork's image: its `<url>` entry now
+  carries an `<image:image><image:loc>` with the public versioned image URL
+  (Google image sitemap namespace). Pending and hidden images stay out.
 - "Join the Collective" page at `/join`, linked from the header and footer of
   every public page and listed in the sitemap. It offers the early-access Fire
   Opal lifetime membership through a hosted pay link (`FIRE_OPAL_PAYLINK_URL`)

@@ -7,7 +7,7 @@ import re
 import time
 from contextlib import suppress
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from xml.etree import ElementTree
 
 import jsonschema
@@ -230,6 +230,39 @@ def test_sitemap_contains_only_approved_artworks(
     assert response.status_code == 200
     assert "/artwork/visible.jpg" in response.text
     assert "/artwork/hidden.jpg" not in response.text
+
+
+def test_sitemap_lists_one_image_per_approved_artwork(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "shown.jpg", status="approved")
+    _add_image(image_root, "a&b.jpg", status="approved")
+    _add_image(image_root, "waiting.jpg", status="pending")
+    _add_image(image_root, "tucked.jpg", status="hidden")
+
+    response = client.get("/sitemap.xml")
+    document = ElementTree.fromstring(response.content)
+    namespace = {
+        "sm": "http://www.sitemaps.org/schemas/sitemap/0.9",
+        "image": "http://www.google.com/schemas/sitemap-image/1.1",
+    }
+    images = {}
+    for node in document.findall("sm:url", namespace):
+        locations = [
+            loc.text for loc in node.findall("image:image/image:loc", namespace)
+        ]
+        if locations:
+            images[node.findtext("sm:loc", namespaces=namespace)] = locations
+
+    site = "https://artazzen.com"
+    assert set(images) == {f"{site}/artwork/shown.jpg", f"{site}/artwork/a%26b.jpg"}
+    for name in ("shown.jpg", "a&b.jpg"):
+        page = f"{site}/artwork/{quote(name, safe='')}"
+        assert images[page] == [f"{site}{gallery_app.media.public_url(name)}"]
+        assert "/images/v" in images[page][0]
+    assert "waiting.jpg" not in response.text
+    assert "tucked.jpg" not in response.text
 
 
 def test_canonical_tag_on_public_pages(client: TestClient):
