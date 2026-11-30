@@ -3038,7 +3038,7 @@ def test_regenerate_resets_watcher_budget_with_relative_images_dir(
     assert retry_key not in gallery_app.ai_metadata._auto_retries
 
 
-def test_regenerate_with_fields_blanks_only_targeted(monkeypatch, tmp_path):
+def test_regenerate_with_fields_preserves_omitted_target(monkeypatch, tmp_path):
     image_root = tmp_path / "images"
     image_root.mkdir()
     img = image_root / "field_test.jpg"
@@ -3088,7 +3088,7 @@ def test_regenerate_with_fields_blanks_only_targeted(monkeypatch, tmp_path):
     meta = payload["updated"][0]["metadata"]
     assert meta["title"] == "Keep"
     assert meta["description"] == "Keep"
-    assert meta["caption"] == ""
+    assert meta["caption"] == "Keep"
     assert meta["tags"] == ["keep"]
 
 
