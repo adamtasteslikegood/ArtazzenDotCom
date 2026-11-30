@@ -4649,3 +4649,229 @@ def test_parse_support_links():
         {"label": "GitHub Sponsors", "url": "https://gh.example/s"},
     ]
     assert config._parse_support_links("") == []
+
+
+# ---------------------------------------------------------------------------
+# AI requests: event loop (#249), review page (#250), timeouts and retries (#251)
+# ---------------------------------------------------------------------------
+
+
+async def test_regenerate_does_not_block_event_loop(monkeypatch, tmp_path):
+    """A slow OpenAI request must not stall other requests (#249)."""
+    import threading
+
+    import httpx
+
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setenv("ADMIN_PASSWORD", "testpass")
+    started = threading.Event()
+    release = threading.Event()
+    released_by_test = []
+
+    def slow_request(_path, _meta, _fields):
+        started.set()
+        # On the event loop this blocks the test itself, so the wait can only
+        # end by timing out; off the loop the test releases it.
+        released_by_test.append(release.wait(timeout=5))
+        return {
+            "title": "AI Title",
+            "details": {"status": "success", "attempted_at": time.time()},
+        }
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_request_openai_metadata", slow_request
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://testserver"
+    ) as ac:
+        regen = asyncio.create_task(
+            ac.post(
+                "/admin/ai/regenerate",
+                json={
+                    "images": ["regen_test.jpg"],
+                    "fields": ["caption"],
+                    "preview": True,
+                },
+                headers=_basic_auth_header(),
+            )
+        )
+        try:
+            for _ in range(200):
+                if started.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            assert started.is_set()
+
+            gallery = await asyncio.wait_for(ac.get("/"), timeout=5)
+            assert gallery.status_code == 200
+            assert not release.is_set()
+        finally:
+            release.set()
+        response = await regen
+    assert released_by_test == [True]
+    assert response.status_code == 200
+    assert response.json()["updated"][0]["metadata"]["caption"] == ""
+
+
+def test_review_page_does_not_call_openai(authed_client, monkeypatch, tmp_path):
+    """Loading the review page never sends an AI request (#250)."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    (image_root / "blank.jpg").touch()
+    (image_root / "blank.json").write_text(
+        json.dumps({"title": "", "description": "", "status": "pending"})
+    )
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    calls = []
+
+    def failing_request(_path, _meta, _fields):
+        calls.append(1)
+        return {"details": {"status": "error_http", "attempted_at": time.time()}}
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_request_openai_metadata", failing_request
+    )
+
+    for _ in range(3):
+        response = authed_client.get("/admin/review/blank.jpg")
+        assert response.status_code == 200
+    assert calls == []
+    assert 'data-field="title"' in response.text
+
+
+@pytest.mark.parametrize(
+    ("model", "effort", "tokens", "expected"),
+    [
+        ("gpt-6-luna", "low", 4000, 30.0),
+        ("gpt-6-luna", "high", 8000, 120.0),
+        ("gpt-6-luna", "max", 14000, 300.0),
+        ("gpt-4o", "max", 4000, 30.0),
+    ],
+)
+def test_openai_timeout_scales_with_effort_and_tokens(
+    monkeypatch, model, effort, tokens, expected
+):
+    """The read timeout grows with effort and token limit, capped (#251)."""
+    monkeypatch.setattr(gallery_app.config, "OPENAI_TIMEOUT_SECONDS", 30.0)
+    cfg = {"model": model, "reasoning_effort": effort, "max_output_tokens": tokens}
+    assert gallery_app.config._openai_timeout_seconds(cfg) == expected
+
+
+def test_openai_timeout_keeps_operator_value_above_ceiling(monkeypatch):
+    monkeypatch.setattr(gallery_app.config, "OPENAI_TIMEOUT_SECONDS", 400.0)
+    cfg = {"model": "gpt-6-luna", "reasoning_effort": "max", "max_output_tokens": 14000}
+    assert gallery_app.config._openai_timeout_seconds(cfg) == 400.0
+
+
+def test_request_timeout_is_reported_as_error_timeout(monkeypatch, tmp_path):
+    """A timeout gets its own status and records the settings used (#251)."""
+    seen_timeouts = []
+
+    class TimingOutClient:
+        def __init__(self, **kwargs):
+            seen_timeouts.append(kwargs["timeout"].read)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def post(self, *_args, **_kwargs):
+            request = gallery_app.httpx.Request(
+                "POST", "https://api.openai.com/v1/responses"
+            )
+            raise gallery_app.httpx.ReadTimeout("slow", request=request)
+
+    monkeypatch.setattr(gallery_app.config, "OPENAI_TIMEOUT_SECONDS", 30.0)
+    monkeypatch.setattr(
+        gallery_app.config,
+        "runtime_ai_config",
+        {"model": "gpt-6-luna", "reasoning_effort": "high", "max_output_tokens": 8000},
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_prepare_image_for_openai",
+        lambda _path: "data:image/jpeg;base64,eA==",
+    )
+    monkeypatch.setattr(gallery_app.httpx, "Client", TimingOutClient)
+
+    result = gallery_app._request_openai_metadata(tmp_path / "x.jpg", {}, ["title"])
+    details = result["details"]
+
+    assert seen_timeouts == [120.0]
+    assert details["status"] == "error_timeout"
+    assert "120 s" in details["error"]
+    assert details["request_settings"] == {
+        "model": "gpt-6-luna",
+        "reasoning_effort": "high",
+        "max_output_tokens": 8000,
+    }
+
+
+@pytest.mark.parametrize("failure", ["error_timeout", "error_incomplete"])
+def test_watcher_waits_for_new_settings_after_settings_bound_failure(
+    monkeypatch, tmp_path, failure
+):
+    """No unchanged retry after a timeout or incomplete reply (#251)."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    image_path = image_root / "stuck.jpg"
+    image_path.touch()
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.config,
+        "runtime_ai_config",
+        {"model": "gpt-6-luna", "reasoning_effort": "high", "max_output_tokens": 8000},
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    calls = []
+
+    def failing_request(_path, _meta, _fields):
+        calls.append(1)
+        ai_cfg = gallery_app.config._get_ai_config()
+        stale = time.time() - gallery_app.config.AI_RETRY_DELAY_SECONDS - 1
+        return {
+            "title": "",
+            "description": "",
+            "details": {
+                "status": failure,
+                "attempted_at": stale,
+                "request_settings": gallery_app.ai_metadata._request_settings(ai_cfg),
+            },
+        }
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_request_openai_metadata", failing_request
+    )
+
+    gallery_app.watcher._scan_pending_files()
+    _age_auto_retry_state(image_path)
+    gallery_app.watcher._scan_pending_files()
+    assert len(calls) == 1
+
+    stored = json.loads(image_path.with_suffix(".json").read_text())
+    schema = json.loads(gallery_app.config.SCHEMA_PATH.read_text())
+    jsonschema.validate(instance=stored, schema=schema)
+
+    # A changed effort is a different request, so the retry budget applies again.
+    gallery_app.config.runtime_ai_config["reasoning_effort"] = "low"
+    _age_auto_retry_state(image_path)
+    gallery_app.watcher._scan_pending_files()
+    assert len(calls) == 2

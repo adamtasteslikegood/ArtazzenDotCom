@@ -371,8 +371,14 @@ async def regenerate_ai_metadata(
                         candidate["tags"] = []
                     else:
                         candidate[f] = ""
-            candidate = ai_metadata._populate_missing_metadata(
-                path, candidate, only_fields=fields, persist=False
+            # The OpenAI request blocks for seconds; keep it off the event
+            # loop so the rest of the site keeps serving meanwhile.
+            candidate = await asyncio.to_thread(
+                ai_metadata._populate_missing_metadata,
+                path,
+                candidate,
+                only_fields=fields,
+                persist=False,
             )
             ai_status = (candidate.get("ai_details") or {}).get("status")
             if force and ai_status != "success":
@@ -612,9 +618,10 @@ async def preview_image_metadata(
 
     metadata = sidecars._load_metadata(image_path)
     sidecars._ensure_sidecar(image_path, metadata)
-    metadata = ai_metadata._populate_missing_metadata(
-        image_path, sidecars._load_metadata(image_path)
-    )
+    # Opening the page never calls OpenAI (a GET has no side effects): the
+    # watcher fills empty fields within its retry limit, and the page's AI
+    # buttons regenerate a field on request.
+    metadata = sidecars._load_metadata(image_path)
 
     current_status = metadata.get("status", "pending")
     siblings = sidecars.get_artwork_files(status_filter=current_status)

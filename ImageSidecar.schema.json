@@ -65,6 +65,16 @@
         "raw_response": {
           "type": "object",
           "default": {}
+        },
+        "request_settings": {
+          "type": "object",
+          "description": "AI settings that shaped the attempt; an automatic retry after a timeout or incomplete reply waits until they change.",
+          "properties": {
+            "model": { "type": "string" },
+            "reasoning_effort": { "type": "string" },
+            "max_output_tokens": { "type": "integer" }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

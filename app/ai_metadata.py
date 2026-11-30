@@ -166,6 +166,25 @@ def _looks_like_stuffed_response(value: str, field: str) -> bool:
     return bool(_EMBEDDED_KEY_RE.search(value))
 
 
+def _request_settings(ai_cfg: dict[str, Any]) -> dict[str, Any]:
+    """Return the AI settings that shape a request, as recorded in a sidecar.
+
+    An automatic retry is pointless when these are unchanged after a timeout
+    or an incomplete reply (see `_auto_retry_due`).
+    """
+    model = str(ai_cfg.get("model", ""))
+    is_reasoning = model.startswith(config.REASONING_MODEL_PREFIXES)
+    return {
+        "model": model,
+        "reasoning_effort": (
+            str(ai_cfg.get("reasoning_effort", "")) if is_reasoning else ""
+        ),
+        "max_output_tokens": config._coerce_max_output_tokens(
+            ai_cfg.get("max_output_tokens")
+        ),
+    }
+
+
 def _request_openai_metadata(
     image_path: Path,
     metadata: dict[str, Any],
@@ -186,6 +205,7 @@ def _request_openai_metadata(
         "status": "",
         "error": "",
         "raw_response": {},
+        "request_settings": _request_settings(ai_cfg),
     }
 
     api_key = _get_openai_api_key()
@@ -260,9 +280,9 @@ def _request_openai_metadata(
         "Content-Type": "application/json",
     }
 
+    timeout_seconds = config._openai_timeout_seconds(ai_cfg)
     try:
-        timeout = httpx.Timeout(config.OPENAI_TIMEOUT_SECONDS)
-        with httpx.Client(timeout=timeout) as client:
+        with httpx.Client(timeout=httpx.Timeout(timeout_seconds)) as client:
             response = client.post(
                 "https://api.openai.com/v1/responses",
                 headers=headers,
@@ -270,6 +290,16 @@ def _request_openai_metadata(
             )
             response.raise_for_status()
             payload = response.json()
+    except httpx.TimeoutException as exc:
+        logger.warning(
+            "OpenAI metadata request timed out after %.0f s: %s", timeout_seconds, exc
+        )
+        details["status"] = "error_timeout"
+        details["error"] = (
+            f"OpenAI metadata request timed out after {timeout_seconds:.0f} s."
+        )
+        details["error_body"] = ""
+        return {"title": "", "description": "", "details": details}
     except (httpx.HTTPError, json.JSONDecodeError) as exc:
         logger.warning("OpenAI metadata request failed: %s", exc)
         details["status"] = "error_http"
@@ -408,6 +438,11 @@ def _request_openai_metadata(
     return result
 
 
+# Failures that an identical request is likely to repeat: the model ran out of
+# output tokens, or the reply did not arrive in time. The watcher waits for an
+# admin to change the AI settings before it tries such an image again.
+_SETTINGS_BOUND_FAILURES = frozenset({"error_incomplete", "error_timeout"})
+
 # Automatic retry state per image since process start, keyed by image path.
 # Each value holds (file signature, retries used, most recent dispatch time).
 # Kept in memory on purpose: a restart or deploy grants a fresh set of tries.
@@ -455,8 +490,9 @@ def _auto_retry_due(image_path: Path, metadata: dict[str, Any]) -> bool:
 
     The first attempt is always allowed. After an attempt that left fields
     empty, at most AI_MAX_RETRIES further tries are made, each at least
-    AI_RETRY_DELAY_SECONDS after the previous one. Admin-triggered
-    regeneration does not consult this.
+    AI_RETRY_DELAY_SECONDS after the previous one. After a timeout or an
+    incomplete reply, no retry is made until the AI settings that shaped the
+    request change. Admin-triggered regeneration does not consult this.
     """
     key = _retry_key(image_path)
     if not _has_missing_ai_fields(metadata):
@@ -495,6 +531,17 @@ def _auto_retry_due(image_path: Path, metadata: dict[str, Any]) -> bool:
         in_memory_attempted_at = 0.0
     else:
         _, retries, in_memory_attempted_at = retry_state
+
+    # Retrying unchanged after a timeout or an incomplete reply would most
+    # likely fail the same way, and each attempt is charged.
+    if (
+        not file_replaced
+        and status in _SETTINGS_BOUND_FAILURES
+        and isinstance(ai_details, dict)
+        and ai_details.get("request_settings")
+        == _request_settings(config._get_ai_config())
+    ):
+        return False
 
     attempted_at = max(persisted_attempted_at, in_memory_attempted_at)
     if attempted_at <= 0:

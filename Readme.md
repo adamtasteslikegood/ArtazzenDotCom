@@ -129,7 +129,7 @@ See `.env.example` for the full list. Key variables:
 | `MY_OPENAI_API_KEY`                | _(none)_               | OpenAI API key for AI metadata                                                                                      |
 | `OPENAI_IMAGE_METADATA_MODEL`      | `gpt-6-luna`           | Startup model fallback; persisted AI config wins                                                                    |
 | `OPENAI_IMAGE_METADATA_MAX_TOKENS` | `4000`                 | Startup output token limit, kept inside 4,000 to 14,000; persisted AI config wins                                   |
-| `OPENAI_TIMEOUT_SECONDS`           | `30`                   | Timeout for OpenAI calls                                                                                            |
+| `OPENAI_TIMEOUT_SECONDS`           | `30`                   | Base OpenAI timeout; scaled up by effort and token limit, to at most 300 s                                          |
 | `AI_MAX_RETRIES`                   | `5`                    | Automatic AI retries per image after a failed attempt                                                               |
 | `AI_RETRY_DELAY_SECONDS`           | `60`                   | Minimum seconds between automatic AI retries                                                                        |
 | `MAX_UPLOAD_SIZE_MB`               | `50`                   | Max upload file size                                                                                                |

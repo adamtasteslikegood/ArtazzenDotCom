@@ -140,6 +140,40 @@ try:
 except ValueError:
     OPENAI_TIMEOUT_SECONDS = 30.0
 
+# OPENAI_TIMEOUT_SECONDS fits the default settings (low effort, the minimum
+# token limit). Higher efforts and limits make a reasoning model think longer,
+# so the read timeout grows with both, up to this ceiling.
+OPENAI_MAX_TIMEOUT_SECONDS = 300.0
+REASONING_EFFORT_TIMEOUT_FACTORS: dict[str, float] = {
+    "none": 1.0,
+    "minimal": 1.0,
+    "low": 1.0,
+    "medium": 1.5,
+    "high": 2.0,
+    "xhigh": 3.0,
+    "max": 4.0,
+}
+
+
+def _openai_timeout_seconds(ai_cfg: dict[str, Any]) -> float:
+    """Return the OpenAI read timeout for the given AI settings.
+
+    The base timeout is scaled by the reasoning effort (reasoning models only)
+    and by the output token limit relative to MIN_OUTPUT_TOKENS, then capped.
+    It never drops below OPENAI_TIMEOUT_SECONDS, and an operator who sets that
+    above the ceiling keeps their value.
+    """
+    timeout = OPENAI_TIMEOUT_SECONDS
+    if str(ai_cfg.get("model", "")).startswith(REASONING_MODEL_PREFIXES):
+        timeout *= REASONING_EFFORT_TIMEOUT_FACTORS.get(
+            str(ai_cfg.get("reasoning_effort", "")), 1.0
+        )
+    tokens = _coerce_max_output_tokens(ai_cfg.get("max_output_tokens"))
+    timeout *= tokens / MIN_OUTPUT_TOKENS
+    ceiling = max(OPENAI_MAX_TIMEOUT_SECONDS, OPENAI_TIMEOUT_SECONDS)
+    return max(OPENAI_TIMEOUT_SECONDS, min(timeout, ceiling))
+
+
 # Create necessary directories if they don't exist
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 IMAGES_DIR.mkdir(parents=True, exist_ok=True)
