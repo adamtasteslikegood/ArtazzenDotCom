@@ -341,7 +341,7 @@ def _merge_regenerated(
             fresh[f] = candidate[f]
             applied.add(f)
         fresh["ai_details"] = candidate.get("ai_details", {})
-        if candidate.get("ai_generated"):
+        if generated & applied:
             fresh["ai_generated"] = True
         fresh["ai_fields"] = sorted(
             set(fresh.get("ai_fields", [])) | (generated & applied)

@@ -5095,3 +5095,43 @@ def test_forced_regenerate_keeps_provenance_for_unchanged_value(monkeypatch, tmp
     stored = json.loads(sidecar.read_text())
     assert stored["title"] == "Original Title"
     assert "title" in stored["ai_fields"]
+
+
+def test_regenerate_does_not_claim_ai_when_every_field_was_edited(
+    monkeypatch, tmp_path
+):
+    """If the admin edits every targeted field meanwhile, nothing is AI-marked."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    sidecar = _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+
+    def populate_while_admin_types(path, meta, only_fields=None, persist=True):
+        current = json.loads(sidecar.read_text())
+        current["caption"] = "Caption typed by admin"
+        sidecar.write_text(json.dumps(current))
+        return {
+            **meta,
+            "caption": "AI Caption",
+            "ai_fields": ["caption"],
+            "ai_generated": True,
+            "ai_details": {"status": "success"},
+        }
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_populate_missing_metadata",
+        populate_while_admin_types,
+    )
+
+    asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request({"images": ["regen_test.jpg"], "fields": ["caption"]}),
+            _=None,
+        )
+    )
+    stored = json.loads(sidecar.read_text())
+    assert stored["caption"] == "Caption typed by admin"
+    assert stored["ai_generated"] is False
+    assert "caption" not in stored["ai_fields"]
