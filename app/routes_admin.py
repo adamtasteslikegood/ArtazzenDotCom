@@ -321,7 +321,8 @@ def _merge_regenerated(
     original: dict[str, Any],
     candidate: dict[str, Any],
     generated: set[str],
-) -> dict[str, Any]:
+    image_signature: tuple[int, int, int],
+) -> dict[str, Any] | None:
     """Write a regeneration's changes onto the CURRENT sidecar and return it.
 
     The OpenAI request runs in a worker thread, so the admin may edit or
@@ -333,6 +334,8 @@ def _merge_regenerated(
     """
     written = generated
     with sidecars.sidecar_mutation_lock.held():
+        if ai_metadata._file_signature(path) != image_signature:
+            return None
         fresh = sidecars._load_metadata(path)
         applied: set[str] = set()
         for f in written:
@@ -422,6 +425,7 @@ async def regenerate_ai_metadata(
                 # Work on a candidate copy so a failed AI call can never blank or
                 # otherwise corrupt the stored sidecar.
                 original = sidecars._load_metadata(path)
+                image_signature = ai_metadata._file_signature(path)
                 candidate = copy.deepcopy(original)
                 if force:
                     blank_fields = fields or ["title", "description", "caption", "tags"]
@@ -478,8 +482,24 @@ async def regenerate_ai_metadata(
                         else set()
                     )
                     stored = await asyncio.to_thread(
-                        _merge_regenerated, path, original, candidate, generated
+                        _merge_regenerated,
+                        path,
+                        original,
+                        candidate,
+                        generated,
+                        image_signature,
                     )
+                    if stored is None:
+                        errors.append(
+                            {
+                                "name": fname,
+                                "error": (
+                                    "Image changed while AI generation was running; "
+                                    "generated metadata discarded"
+                                ),
+                            }
+                        )
+                        continue
                     ai_metadata._reset_auto_retry_budget(path)
                     updated.append({"name": fname, "metadata": stored})
         except Exception:
