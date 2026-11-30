@@ -1746,12 +1746,10 @@ def test_railway_iac_seeds_previews_through_staging_only():
     assert "export const partial = 'ArtazzenDotCom';" in source
     # Previews are copies of staging-dev, so only staging-dev gets the seeding
     # start command; production keeps the Procfile.
-    assert (
-        "...(isStaging ? { deploy: { startCommand: SEEDING_START_COMMAND } } : {})"
-        in source
-    )
+    assert "...(isStaging ? { start: SEEDING_START_COMMAND } : {})" in source
+    assert "deploy: { startCommand:" not in source
     assert "const isStaging = ctx.isEnvironment('staging-dev');" in source
-    assert source.count("startCommand") == 1
+    assert source.count("start: SEEDING_START_COMMAND") == 1
     # Previews copy staging-dev's variables, including the seed link.
     assert "if (isStaging) {" in source
     assert "env.SEED_ARCHIVE_URL = preserve();" in source
