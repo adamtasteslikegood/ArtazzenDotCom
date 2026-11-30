@@ -4994,6 +4994,53 @@ def test_regenerate_keeps_edits_made_during_the_request(monkeypatch, tmp_path):
     assert "title" not in stored["ai_fields"]
 
 
+def test_regenerate_discards_result_when_image_is_replaced(monkeypatch, tmp_path):
+    """Metadata generated from old bytes must not be attached to a replacement."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    sidecar = _write_regen_sidecar(image_root)
+    before = sidecar.read_bytes()
+    image_path = image_root / "regen_test.jpg"
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+
+    def populate_while_image_is_replaced(path, meta, only_fields=None, persist=True):
+        image_path.write_bytes(b"replacement image bytes")
+        return {
+            **meta,
+            "caption": "Caption for the old image",
+            "ai_fields": ["caption"],
+            "ai_generated": True,
+            "ai_details": {"status": "success"},
+        }
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_populate_missing_metadata",
+        populate_while_image_is_replaced,
+    )
+
+    response = asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request({"images": ["regen_test.jpg"], "fields": ["caption"]}),
+            _=None,
+        )
+    )
+    payload = json.loads(response.body)
+
+    assert payload["updated"] == []
+    assert payload["errors"] == [
+        {
+            "name": "regen_test.jpg",
+            "error": (
+                "Image changed while AI generation was running; "
+                "generated metadata discarded"
+            ),
+        }
+    ]
+    assert sidecar.read_bytes() == before
+
+
 def test_cancelled_regenerate_keeps_claim_until_worker_finishes(monkeypatch, tmp_path):
     """Cancelling the handler must not expose a still-running paid request."""
     image_root = tmp_path / "images"
