@@ -324,7 +324,8 @@ def _merge_regenerated(
     undo that; overlay only the fields this request changed or generated
     (including fields a forced run blanked) and its AI provenance, under the
     mutation lock. `generated` names the fields the AI produced, even when a
-    forced run returned the same value as before.
+    forced run returned the same value as before. A field edited during the
+    request keeps the edit.
     """
     written = generated | {
         f
@@ -333,12 +334,18 @@ def _merge_regenerated(
     }
     with sidecars.sidecar_mutation_lock.held():
         fresh = sidecars._load_metadata(path)
+        applied: set[str] = set()
         for f in written:
+            if fresh.get(f) != original.get(f):
+                continue  # edited while the request ran: the edit wins
             fresh[f] = candidate[f]
+            applied.add(f)
         fresh["ai_details"] = candidate.get("ai_details", {})
         if candidate.get("ai_generated"):
             fresh["ai_generated"] = True
-        fresh["ai_fields"] = sorted(set(fresh.get("ai_fields", [])) | generated)
+        fresh["ai_fields"] = sorted(
+            set(fresh.get("ai_fields", [])) | (generated & applied)
+        )
         sidecars._write_sidecar(path, fresh)
         return fresh
 

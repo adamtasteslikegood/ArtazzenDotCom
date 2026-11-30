@@ -4956,11 +4956,13 @@ def test_regenerate_keeps_edits_made_during_the_request(monkeypatch, tmp_path):
         current = json.loads(sidecar.read_text())
         current["status"] = "approved"
         current["description"] = "Edited by admin"
+        current["title"] = "Title typed by admin"
         sidecar.write_text(json.dumps(current))
         return {
             **meta,
+            "title": "AI Title",
             "caption": "AI Caption",
-            "ai_fields": ["caption"],
+            "ai_fields": ["caption", "title"],
             "ai_generated": True,
             "ai_details": {"status": "success"},
         }
@@ -4973,7 +4975,9 @@ def test_regenerate_keeps_edits_made_during_the_request(monkeypatch, tmp_path):
 
     response = asyncio.run(
         gallery_app.regenerate_ai_metadata(
-            _regen_request({"images": ["regen_test.jpg"], "fields": ["caption"]}),
+            _regen_request(
+                {"images": ["regen_test.jpg"], "fields": ["caption", "title"]}
+            ),
             _=None,
         )
     )
@@ -4984,6 +4988,9 @@ def test_regenerate_keeps_edits_made_during_the_request(monkeypatch, tmp_path):
     assert stored["description"] == "Edited by admin"
     assert stored["caption"] == "AI Caption"
     assert "caption" in stored["ai_fields"]
+    # A targeted field edited during the request keeps the edit.
+    assert stored["title"] == "Title typed by admin"
+    assert "title" not in stored["ai_fields"]
 
 
 def test_regenerate_refuses_image_with_request_in_flight(monkeypatch, tmp_path):
