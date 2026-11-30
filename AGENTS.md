@@ -378,8 +378,10 @@ A new preview's image volume is empty. Two ways to fill it:
 **Automatically, from a seed archive.** Pull-request environments are copies
 of `staging-dev`, and `.railway/railway.ts` gives `staging-dev` the start
 command `python scripts/seed_images.py start` (a branch without the script
-falls back to the `Procfile` line). On `staging-dev` itself nothing is copied. It downloads one archive, unpacks it
-into `IMAGES_DIR` and then runs the `Procfile`'s web command. It runs in the
+falls back to the `Procfile` line). In a pull-request environment it
+downloads one archive, unpacks it into `IMAGES_DIR` and then runs the
+`Procfile`'s web command. On `staging-dev` itself it copies nothing and only
+runs the web command. It runs in the
 start command because Railway does not mount volumes during a pre-deploy
 command. Files already on the volume are never overwritten, so edits made in a
 preview survive its next deploy. The one exception: while the volume still has
@@ -700,7 +702,7 @@ Images are always served from `/images` (`media.PublicImageFiles`), with or with
 
 ### PR environment images
 
-A PR environment's volume starts empty; the repository holds no artwork. PR environments are copies of `staging-dev`, and `.railway/railway.ts` gives `staging-dev` (only) the start command `python scripts/seed_images.py start` (with a Procfile fallback for branches without the script). It which downloads the seed archive behind the read-only link in `SEED_ARCHIVE_URL` and unpacks it into `IMAGES_DIR` (never overwriting a file already on the volume, never in production) and then runs the `Procfile` web command. On `staging-dev` the seeder copies nothing, since only `<name>-pr-<n>` environments are seeded; production starts from the `Procfile` directly. Railway reads `.railway/` only when `railway config apply` is run (see `.railway/README.md`). `scripts/seed-env-images.sh` fills a volume by hand over `railway ssh`. Environments never hold the bucket's keys (`SEED_S3_*`): only `seed_images.py push` and `link` use them, on a trusted machine. Setup is in `BRANCHING_STRATEGY.md` under "Seeding preview images".
+A PR environment's volume starts empty; the repository holds no artwork. PR environments are copies of `staging-dev`, and `.railway/railway.ts` gives `staging-dev` (only) the start command `python scripts/seed_images.py start` (with a Procfile fallback for branches without the script). In a PR environment that command downloads the seed archive behind the read-only link in `SEED_ARCHIVE_URL` and unpacks it into `IMAGES_DIR` (never overwriting a file already on the volume, never in production) and then runs the `Procfile` web command. On `staging-dev` the seeder copies nothing, since only `<name>-pr-<n>` environments are seeded; production starts from the `Procfile` directly. Railway reads `.railway/` only when `railway config apply` is run (see `.railway/README.md`). `scripts/seed-env-images.sh` fills a volume by hand over `railway ssh`. Environments never hold the bucket's keys (`SEED_S3_*`): only `seed_images.py push` and `link` use them, on a trusted machine. Setup is in `BRANCHING_STRATEGY.md` under "Seeding preview images".
 
 ### Cloudflare cache purge
 

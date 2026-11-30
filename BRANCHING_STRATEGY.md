@@ -134,8 +134,10 @@ A new preview's image volume is empty. Two ways to fill it:
 **Automatically, from a seed archive.** Pull-request environments are copies
 of `staging-dev`, and `.railway/railway.ts` gives `staging-dev` the start
 command `python scripts/seed_images.py start` (a branch without the script
-falls back to the `Procfile` line). On `staging-dev` itself nothing is copied. It downloads one archive, unpacks it
-into `IMAGES_DIR` and then runs the `Procfile`'s web command. It runs in the
+falls back to the `Procfile` line). In a pull-request environment it
+downloads one archive, unpacks it into `IMAGES_DIR` and then runs the
+`Procfile`'s web command. On `staging-dev` itself it copies nothing and only
+runs the web command. It runs in the
 start command because Railway does not mount volumes during a pre-deploy
 command. Files already on the volume are never overwritten, so edits made in a
 preview survive its next deploy. The one exception: while the volume still has
