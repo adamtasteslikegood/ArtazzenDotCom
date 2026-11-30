@@ -62,7 +62,7 @@ export default defineRailway((ctx) => {
   // they are in the dashboard.
   const gallery = service('ArtazzenDotCom', {
     build: { builder: 'RAILPACK', buildEnvironment: 'V3' },
-    ...(isStaging ? { deploy: { startCommand: SEEDING_START_COMMAND } } : {}),
+    ...(isStaging ? { start: SEEDING_START_COMMAND } : {}),
     env,
   });
 
