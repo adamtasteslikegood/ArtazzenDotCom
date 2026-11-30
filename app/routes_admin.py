@@ -311,6 +311,11 @@ async def reset_admin_config(
     return JSONResponse({"ai": cfg, "message": "Configuration reset to defaults"})
 
 
+def _is_blank(value: Any) -> bool:
+    """Empty as the AI generator sees it: no tags, or whitespace-only text."""
+    return not str(value or "").strip()
+
+
 def _merge_regenerated(
     path: Path,
     original: dict[str, Any],
@@ -460,7 +465,8 @@ async def regenerate_ai_metadata(
                         {
                             f
                             for f in targets
-                            if candidate.get(f) and (force or not original.get(f))
+                            if candidate.get(f)
+                            and (force or _is_blank(original.get(f)))
                         }
                         if ai_status == "success"
                         else set()

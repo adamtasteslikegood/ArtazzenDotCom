@@ -5135,3 +5135,36 @@ def test_regenerate_does_not_claim_ai_when_every_field_was_edited(
     assert stored["caption"] == "Caption typed by admin"
     assert stored["ai_generated"] is False
     assert "caption" not in stored["ai_fields"]
+
+
+def test_regenerate_marks_provenance_for_whitespace_only_field(monkeypatch, tmp_path):
+    """A field holding only spaces counts as empty, as it does for the generator."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    sidecar = _write_regen_sidecar(image_root)
+    current = json.loads(sidecar.read_text())
+    current["caption"] = "   "
+    sidecar.write_text(json.dumps(current))
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_populate_missing_metadata",
+        lambda path, meta, only_fields=None, persist=True: {
+            **meta,
+            "caption": "AI Caption",
+            "ai_fields": ["caption"],
+            "ai_generated": True,
+            "ai_details": {"status": "success"},
+        },
+    )
+
+    asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request({"images": ["regen_test.jpg"], "fields": ["caption"]}),
+            _=None,
+        )
+    )
+    stored = json.loads(sidecar.read_text())
+    assert stored["caption"] == "AI Caption"
+    assert "caption" in stored["ai_fields"]
