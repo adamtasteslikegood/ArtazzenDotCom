@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import base64
 import io
 import json
@@ -4993,6 +4994,53 @@ def test_regenerate_keeps_edits_made_during_the_request(monkeypatch, tmp_path):
     assert "title" not in stored["ai_fields"]
 
 
+def test_cancelled_regenerate_keeps_claim_until_worker_finishes(monkeypatch, tmp_path):
+    """Cancelling the handler must not expose a still-running paid request."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocking_populate(path, meta, only_fields=None, persist=True):
+        started.set()
+        assert release.wait(timeout=5)
+        return {
+            **meta,
+            "caption": "AI Caption",
+            "ai_fields": ["caption"],
+            "ai_generated": True,
+            "ai_details": {"status": "success"},
+        }
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_populate_missing_metadata", blocking_populate
+    )
+    image_path = gallery_app.sidecars._resolve_image_path("regen_test.jpg")
+
+    async def scenario():
+        task = asyncio.create_task(
+            gallery_app.regenerate_ai_metadata(
+                _regen_request({"images": ["regen_test.jpg"], "fields": ["caption"]}),
+                _=None,
+            )
+        )
+        assert await asyncio.to_thread(started.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        with gallery_app.ai_metadata._claim_request(image_path) as claimed:
+            assert not claimed
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        with gallery_app.ai_metadata._claim_request(image_path) as claimed:
+            assert claimed
+
+    asyncio.run(scenario())
+
+
 def test_regenerate_refuses_image_with_request_in_flight(monkeypatch, tmp_path):
     """A writing regeneration does not send an image already being sent."""
     image_root = tmp_path / "images"
@@ -5095,6 +5143,43 @@ def test_forced_regenerate_keeps_provenance_for_unchanged_value(monkeypatch, tmp
     stored = json.loads(sidecar.read_text())
     assert stored["title"] == "Original Title"
     assert "title" in stored["ai_fields"]
+
+
+def test_forced_regenerate_preserves_field_omitted_from_success(monkeypatch, tmp_path):
+    """A partial successful response must not blank an omitted forced field."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    sidecar = _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_populate_missing_metadata",
+        lambda path, meta, only_fields=None, persist=True: {
+            **meta,
+            "title": "AI Title",
+            "ai_fields": ["title"],
+            "ai_generated": True,
+            "ai_details": {"status": "success"},
+        },
+    )
+
+    asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request(
+                {
+                    "images": ["regen_test.jpg"],
+                    "fields": ["title", "description"],
+                    "force": True,
+                }
+            ),
+            _=None,
+        )
+    )
+    stored = json.loads(sidecar.read_text())
+    assert stored["title"] == "AI Title"
+    assert stored["description"] == "Original description"
+    assert stored["ai_fields"] == ["title"]
 
 
 def test_regenerate_does_not_claim_ai_when_every_field_was_edited(
