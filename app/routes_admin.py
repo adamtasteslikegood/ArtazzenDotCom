@@ -310,6 +310,34 @@ async def reset_admin_config(
     return JSONResponse({"ai": cfg, "message": "Configuration reset to defaults"})
 
 
+def _merge_regenerated(
+    path: Path, original: dict[str, Any], candidate: dict[str, Any]
+) -> dict[str, Any]:
+    """Write a regeneration's changes onto the CURRENT sidecar and return it.
+
+    The OpenAI request runs in a worker thread, so the admin may edit or
+    approve the image meanwhile. Writing the pre-call candidate whole would
+    undo that; overlay only the fields this request changed (including fields
+    a forced run blanked) and its AI provenance, under the mutation lock.
+    """
+    changed = [
+        f
+        for f in ("title", "description", "caption", "tags")
+        if candidate.get(f) != original.get(f)
+    ]
+    generated = set(changed) & set(candidate.get("ai_fields", []))
+    with sidecars.sidecar_mutation_lock.held():
+        fresh = sidecars._load_metadata(path)
+        for f in changed:
+            fresh[f] = candidate[f]
+        fresh["ai_details"] = candidate.get("ai_details", {})
+        if candidate.get("ai_generated"):
+            fresh["ai_generated"] = True
+        fresh["ai_fields"] = sorted(set(fresh.get("ai_fields", [])) | generated)
+        sidecars._write_sidecar(path, fresh)
+        return fresh
+
+
 @router.post("/admin/ai/regenerate", response_class=JSONResponse)
 async def regenerate_ai_metadata(
     request: Request,
@@ -363,7 +391,8 @@ async def regenerate_ai_metadata(
         try:
             # Work on a candidate copy so a failed AI call can never blank or
             # otherwise corrupt the stored sidecar.
-            candidate = copy.deepcopy(sidecars._load_metadata(path))
+            original = sidecars._load_metadata(path)
+            candidate = copy.deepcopy(original)
             if force:
                 blank_fields = fields or ["title", "description", "caption", "tags"]
                 for f in blank_fields:
@@ -394,9 +423,11 @@ async def regenerate_ai_metadata(
             if preview:
                 updated.append({"name": fname, "metadata": candidate, "preview": True})
             else:
-                sidecars._write_sidecar(path, candidate)
+                stored = await asyncio.to_thread(
+                    _merge_regenerated, path, original, candidate
+                )
                 ai_metadata._reset_auto_retry_budget(path)
-                updated.append({"name": fname, "metadata": candidate})
+                updated.append({"name": fname, "metadata": stored})
         except Exception:
             logger.exception("Failed to regenerate metadata for %s", fname)
             errors.append({"name": fname, "error": "Metadata regeneration failed"})

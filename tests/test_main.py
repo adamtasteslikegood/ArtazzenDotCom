@@ -4780,7 +4780,7 @@ def test_request_timeout_is_reported_as_error_timeout(monkeypatch, tmp_path):
 
     class TimingOutClient:
         def __init__(self, **kwargs):
-            seen_timeouts.append(kwargs["timeout"].read)
+            seen_timeouts.append((kwargs["timeout"].connect, kwargs["timeout"].read))
 
         def __enter__(self):
             return self
@@ -4813,7 +4813,7 @@ def test_request_timeout_is_reported_as_error_timeout(monkeypatch, tmp_path):
     result = gallery_app._request_openai_metadata(tmp_path / "x.jpg", {}, ["title"])
     details = result["details"]
 
-    assert seen_timeouts == [120.0]
+    assert seen_timeouts == [(30.0, 120.0)]
     assert details["status"] == "error_timeout"
     assert "120 s" in details["error"]
     assert details["request_settings"] == {
@@ -4875,3 +4875,102 @@ def test_watcher_waits_for_new_settings_after_settings_bound_failure(
     _age_auto_retry_state(image_path)
     gallery_app.watcher._scan_pending_files()
     assert len(calls) == 2
+
+
+def test_watcher_grants_fresh_budget_when_settings_change(monkeypatch, tmp_path):
+    """A settings change after an exhausted budget still allows a retry."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    image_path = image_root / "stuck.jpg"
+    image_path.touch()
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.config, "AI_MAX_RETRIES", 1)
+    monkeypatch.setattr(
+        gallery_app.config,
+        "runtime_ai_config",
+        {"model": "gpt-6-luna", "reasoning_effort": "high", "max_output_tokens": 8000},
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    statuses = iter(["error_http", "error_timeout", "error_timeout"])
+    calls = []
+
+    def failing_request(_path, _meta, _fields):
+        calls.append(1)
+        ai_cfg = gallery_app.config._get_ai_config()
+        return {
+            "title": "",
+            "description": "",
+            "details": {
+                "status": next(statuses),
+                "attempted_at": time.time() - gallery_app.config.AI_RETRY_DELAY_SECONDS,
+                "request_settings": gallery_app.ai_metadata._request_settings(ai_cfg),
+            },
+        }
+
+    def rewind_dispatch():
+        # The watcher reserves a dispatch just before the request records its
+        # attempt time; keep that order while skipping the retry delay.
+        key = gallery_app.ai_metadata._retry_key(image_path)
+        signature, retries, _ = gallery_app.ai_metadata._auto_retries[key]
+        gallery_app.ai_metadata._auto_retries[key] = (signature, retries, 0.0)
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_request_openai_metadata", failing_request
+    )
+
+    gallery_app.watcher._scan_pending_files()  # first attempt: error_http
+    rewind_dispatch()
+    gallery_app.watcher._scan_pending_files()  # the one retry: error_timeout
+    rewind_dispatch()
+    gallery_app.watcher._scan_pending_files()  # held: same settings
+    assert len(calls) == 2
+
+    gallery_app.config.runtime_ai_config["max_output_tokens"] = 12000
+    gallery_app.watcher._scan_pending_files()  # fresh budget for new settings
+    assert len(calls) == 3
+    gallery_app.watcher._scan_pending_files()  # held again: same new settings
+    assert len(calls) == 3
+
+
+def test_regenerate_keeps_edits_made_during_the_request(monkeypatch, tmp_path):
+    """An approval saved while OpenAI runs must survive the write (#249)."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    sidecar = _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+
+    def populate_while_admin_approves(path, meta, only_fields=None, persist=True):
+        current = json.loads(sidecar.read_text())
+        current["status"] = "approved"
+        current["description"] = "Edited by admin"
+        sidecar.write_text(json.dumps(current))
+        return {
+            **meta,
+            "caption": "AI Caption",
+            "ai_fields": ["caption"],
+            "ai_generated": True,
+            "ai_details": {"status": "success"},
+        }
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_populate_missing_metadata",
+        populate_while_admin_approves,
+    )
+
+    response = asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request({"images": ["regen_test.jpg"], "fields": ["caption"]}),
+            _=None,
+        )
+    )
+    assert json.loads(response.body)["updated"]
+
+    stored = json.loads(sidecar.read_text())
+    assert stored["status"] == "approved"
+    assert stored["description"] == "Edited by admin"
+    assert stored["caption"] == "AI Caption"
+    assert "caption" in stored["ai_fields"]

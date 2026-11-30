@@ -282,7 +282,9 @@ def _request_openai_metadata(
 
     timeout_seconds = config._openai_timeout_seconds(ai_cfg)
     try:
-        with httpx.Client(timeout=httpx.Timeout(timeout_seconds)) as client:
+        # Only waiting for the reply scales; connecting stays at the base.
+        timeout = httpx.Timeout(config.OPENAI_TIMEOUT_SECONDS, read=timeout_seconds)
+        with httpx.Client(timeout=timeout) as client:
             response = client.post(
                 "https://api.openai.com/v1/responses",
                 headers=headers,
@@ -533,15 +535,19 @@ def _auto_retry_due(image_path: Path, metadata: dict[str, Any]) -> bool:
         _, retries, in_memory_attempted_at = retry_state
 
     # Retrying unchanged after a timeout or an incomplete reply would most
-    # likely fail the same way, and each attempt is charged.
-    if (
-        not file_replaced
-        and status in _SETTINGS_BOUND_FAILURES
-        and isinstance(ai_details, dict)
-        and ai_details.get("request_settings")
-        == _request_settings(config._get_ai_config())
-    ):
-        return False
+    # likely fail the same way, and each attempt is charged. Once the admin
+    # changes the settings, the image gets a fresh retry budget, granted once:
+    # the in-memory dispatch time then postdates the recorded attempt.
+    recorded_settings = (
+        ai_details.get("request_settings") if isinstance(ai_details, dict) else None
+    )
+    if not file_replaced and status in _SETTINGS_BOUND_FAILURES and recorded_settings:
+        if recorded_settings == _request_settings(config._get_ai_config()):
+            return False
+        if in_memory_attempted_at <= persisted_attempted_at:
+            _auto_retries.pop(key, None)
+            retries = 0
+            in_memory_attempted_at = 0.0
 
     attempted_at = max(persisted_attempted_at, in_memory_attempted_at)
     if attempted_at <= 0:
