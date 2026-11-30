@@ -6,8 +6,10 @@ import logging
 import os
 import re
 import textwrap
+import threading
 import time
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -456,6 +458,27 @@ _auto_retries: dict[str, tuple[tuple[int, int, int], int, float]] = {}
 def _retry_key(image_path: Path) -> str:
     """Return one stable key for watcher and admin representations of a path."""
     return os.path.realpath(os.fspath(image_path))
+
+
+# Images with a writing AI request under way (watcher or admin regenerate).
+_in_flight: set[str] = set()
+_in_flight_lock = threading.Lock()
+
+
+@contextmanager
+def _claim_request(image_path: Path) -> Iterator[bool]:
+    """Claim an image for one writing AI request; yields False if taken."""
+    key = _retry_key(image_path)
+    with _in_flight_lock:
+        claimed = key not in _in_flight
+        if claimed:
+            _in_flight.add(key)
+    try:
+        yield claimed
+    finally:
+        if claimed:
+            with _in_flight_lock:
+                _in_flight.discard(key)
 
 
 def _file_signature(image_path: Path) -> tuple[int, int, int]:

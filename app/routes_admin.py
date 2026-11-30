@@ -1,6 +1,7 @@
 """Admin dashboard, review, upload, import, config, and curation routes."""
 
 import asyncio
+import contextlib
 import copy
 import logging
 import os
@@ -311,24 +312,28 @@ async def reset_admin_config(
 
 
 def _merge_regenerated(
-    path: Path, original: dict[str, Any], candidate: dict[str, Any]
+    path: Path,
+    original: dict[str, Any],
+    candidate: dict[str, Any],
+    generated: set[str],
 ) -> dict[str, Any]:
     """Write a regeneration's changes onto the CURRENT sidecar and return it.
 
     The OpenAI request runs in a worker thread, so the admin may edit or
     approve the image meanwhile. Writing the pre-call candidate whole would
-    undo that; overlay only the fields this request changed (including fields
-    a forced run blanked) and its AI provenance, under the mutation lock.
+    undo that; overlay only the fields this request changed or generated
+    (including fields a forced run blanked) and its AI provenance, under the
+    mutation lock. `generated` names the fields the AI produced, even when a
+    forced run returned the same value as before.
     """
-    changed = [
+    written = generated | {
         f
         for f in ("title", "description", "caption", "tags")
         if candidate.get(f) != original.get(f)
-    ]
-    generated = set(changed) & set(candidate.get("ai_fields", []))
+    }
     with sidecars.sidecar_mutation_lock.held():
         fresh = sidecars._load_metadata(path)
-        for f in changed:
+        for f in written:
             fresh[f] = candidate[f]
         fresh["ai_details"] = candidate.get("ai_details", {})
         if candidate.get("ai_generated"):
@@ -388,46 +393,76 @@ async def regenerate_ai_metadata(
         if not path.exists():
             errors.append({"name": name, "error": "File not found"})
             continue
+        # A writing regeneration and the watcher must not send the same image
+        # at once: that pays twice and the later merge replaces the other's
+        # ai_details. Previews write nothing and stay independent, so the
+        # review page's per-field AI buttons can run side by side.
+        claim = (
+            contextlib.nullcontext(True)
+            if preview
+            else ai_metadata._claim_request(path)
+        )
         try:
-            # Work on a candidate copy so a failed AI call can never blank or
-            # otherwise corrupt the stored sidecar.
-            original = sidecars._load_metadata(path)
-            candidate = copy.deepcopy(original)
-            if force:
-                blank_fields = fields or ["title", "description", "caption", "tags"]
-                for f in blank_fields:
-                    if f == "tags":
-                        candidate["tags"] = []
-                    else:
-                        candidate[f] = ""
-            # The OpenAI request blocks for seconds; keep it off the event
-            # loop so the rest of the site keeps serving meanwhile.
-            candidate = await asyncio.to_thread(
-                ai_metadata._populate_missing_metadata,
-                path,
-                candidate,
-                only_fields=fields,
-                persist=False,
-            )
-            ai_status = (candidate.get("ai_details") or {}).get("status")
-            if force and ai_status != "success":
-                errors.append(
-                    {
-                        "name": fname,
-                        "error": "AI generation failed"
-                        + (f" ({ai_status})" if ai_status else "")
-                        + "; sidecar left unchanged",
-                    }
+            with claim as claimed:
+                if not claimed:
+                    errors.append(
+                        {
+                            "name": fname,
+                            "error": "An AI request for this image is already running",
+                        }
+                    )
+                    continue
+                # Work on a candidate copy so a failed AI call can never blank or
+                # otherwise corrupt the stored sidecar.
+                original = sidecars._load_metadata(path)
+                candidate = copy.deepcopy(original)
+                if force:
+                    blank_fields = fields or ["title", "description", "caption", "tags"]
+                    for f in blank_fields:
+                        if f == "tags":
+                            candidate["tags"] = []
+                        else:
+                            candidate[f] = ""
+                # The OpenAI request blocks for seconds; keep it off the event
+                # loop so the rest of the site keeps serving meanwhile.
+                candidate = await asyncio.to_thread(
+                    ai_metadata._populate_missing_metadata,
+                    path,
+                    candidate,
+                    only_fields=fields,
+                    persist=False,
                 )
-                continue
-            if preview:
-                updated.append({"name": fname, "metadata": candidate, "preview": True})
-            else:
-                stored = await asyncio.to_thread(
-                    _merge_regenerated, path, original, candidate
-                )
-                ai_metadata._reset_auto_retry_budget(path)
-                updated.append({"name": fname, "metadata": stored})
+                ai_status = (candidate.get("ai_details") or {}).get("status")
+                if force and ai_status != "success":
+                    errors.append(
+                        {
+                            "name": fname,
+                            "error": "AI generation failed"
+                            + (f" ({ai_status})" if ai_status else "")
+                            + "; sidecar left unchanged",
+                        }
+                    )
+                    continue
+                if preview:
+                    updated.append(
+                        {"name": fname, "metadata": candidate, "preview": True}
+                    )
+                else:
+                    targets = fields or ["title", "description", "caption", "tags"]
+                    generated = (
+                        {
+                            f
+                            for f in targets
+                            if candidate.get(f) and (force or not original.get(f))
+                        }
+                        if ai_status == "success"
+                        else set()
+                    )
+                    stored = await asyncio.to_thread(
+                        _merge_regenerated, path, original, candidate, generated
+                    )
+                    ai_metadata._reset_auto_retry_budget(path)
+                    updated.append({"name": fname, "metadata": stored})
         except Exception:
             logger.exception("Failed to regenerate metadata for %s", fname)
             errors.append({"name": fname, "error": "Metadata regeneration failed"})

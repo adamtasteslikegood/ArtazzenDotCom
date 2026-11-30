@@ -4721,8 +4721,16 @@ async def test_regenerate_does_not_block_event_loop(monkeypatch, tmp_path):
     assert response.json()["updated"][0]["metadata"]["caption"] == ""
 
 
-def test_review_page_does_not_call_openai(authed_client, monkeypatch, tmp_path):
+def test_review_page_does_not_call_openai(monkeypatch, tmp_path):
     """Loading the review page never sends an AI request (#250)."""
+
+    async def idle_watcher(_app):
+        # The real watcher is expected to call OpenAI for this image; keep it
+        # out so only the page loads are measured.
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(gallery_app.watcher, "_watch_image_directory", idle_watcher)
+    monkeypatch.setenv("ADMIN_PASSWORD", "testpass")
     image_root = tmp_path / "images"
     image_root.mkdir()
     (image_root / "blank.jpg").touch()
@@ -4743,9 +4751,11 @@ def test_review_page_does_not_call_openai(authed_client, monkeypatch, tmp_path):
         gallery_app.ai_metadata, "_request_openai_metadata", failing_request
     )
 
-    for _ in range(3):
-        response = authed_client.get("/admin/review/blank.jpg")
-        assert response.status_code == 200
+    with TestClient(app) as authed_client:
+        authed_client.headers.update(_basic_auth_header())
+        for _ in range(3):
+            response = authed_client.get("/admin/review/blank.jpg")
+            assert response.status_code == 200
     assert calls == []
     assert 'data-field="title"' in response.text
 
@@ -4974,3 +4984,107 @@ def test_regenerate_keeps_edits_made_during_the_request(monkeypatch, tmp_path):
     assert stored["description"] == "Edited by admin"
     assert stored["caption"] == "AI Caption"
     assert "caption" in stored["ai_fields"]
+
+
+def test_regenerate_refuses_image_with_request_in_flight(monkeypatch, tmp_path):
+    """A writing regeneration does not send an image already being sent."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    calls = []
+
+    def counting_populate(path, meta, only_fields=None, persist=True):
+        calls.append(1)
+        return meta
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_populate_missing_metadata", counting_populate
+    )
+    image_path = gallery_app.sidecars._resolve_image_path("regen_test.jpg")
+
+    with gallery_app.ai_metadata._claim_request(image_path):
+        response = asyncio.run(
+            gallery_app.regenerate_ai_metadata(
+                _regen_request({"images": ["regen_test.jpg"], "fields": ["caption"]}),
+                _=None,
+            )
+        )
+        payload = json.loads(response.body)
+        assert payload["errors"][0]["error"].startswith("An AI request")
+        assert calls == []
+
+        # Previews write nothing, so they are not held back.
+        asyncio.run(
+            gallery_app.regenerate_ai_metadata(
+                _regen_request(
+                    {
+                        "images": ["regen_test.jpg"],
+                        "fields": ["caption"],
+                        "preview": True,
+                    }
+                ),
+                _=None,
+            )
+        )
+        assert calls == [1]
+
+
+def test_watcher_skips_image_with_request_in_flight(monkeypatch, tmp_path):
+    """The watcher neither sends nor spends a retry while an admin request runs."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    image_path = image_root / "busy.jpg"
+    image_path.touch()
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    calls = []
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_request_openai_metadata",
+        lambda *_a: calls.append(1) or {"details": {"status": "error_http"}},
+    )
+
+    with gallery_app.ai_metadata._claim_request(image_path):
+        gallery_app.watcher._scan_pending_files()
+    assert calls == []
+    key = gallery_app.ai_metadata._retry_key(image_path)
+    assert key not in gallery_app.ai_metadata._auto_retries
+
+    gallery_app.watcher._scan_pending_files()
+    assert calls == [1]
+
+
+def test_forced_regenerate_keeps_provenance_for_unchanged_value(monkeypatch, tmp_path):
+    """A forced run that returns the same title still marks it AI-generated."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    sidecar = _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_populate_missing_metadata",
+        lambda path, meta, only_fields=None, persist=True: {
+            **meta,
+            "title": "Original Title",
+            "ai_fields": ["title"],
+            "ai_generated": True,
+            "ai_details": {"status": "success"},
+        },
+    )
+
+    asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request(
+                {"images": ["regen_test.jpg"], "fields": ["title"], "force": True}
+            ),
+            _=None,
+        )
+    )
+    stored = json.loads(sidecar.read_text())
+    assert stored["title"] == "Original Title"
+    assert "title" in stored["ai_fields"]

@@ -109,7 +109,8 @@ All notable changes to this project will be documented in this file.
   and the field used to stay blank.
 - Admin AI regeneration no longer runs the OpenAI request on the event loop,
   so the rest of the site keeps serving while it waits. Its write merges into
-  the current sidecar, so edits saved meanwhile are kept (#249).
+  the current sidecar, so edits saved meanwhile are kept, and it is refused
+  while the watcher or another regeneration is sending the same image (#249).
 - Opening an image's review page no longer sends an AI request when a field
   is empty. The watcher fills empty fields within its retry limit, and the
   page's AI buttons regenerate a field on request (#250).
