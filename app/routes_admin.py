@@ -326,17 +326,12 @@ def _merge_regenerated(
 
     The OpenAI request runs in a worker thread, so the admin may edit or
     approve the image meanwhile. Writing the pre-call candidate whole would
-    undo that; overlay only the fields this request changed or generated
-    (including fields a forced run blanked) and its AI provenance, under the
-    mutation lock. `generated` names the fields the AI produced, even when a
-    forced run returned the same value as before. A field edited during the
-    request keeps the edit.
+    undo that; overlay only fields the AI actually generated plus its
+    provenance, under the mutation lock. `generated` includes a field even
+    when a forced run returned the same value as before. A field edited during
+    the request keeps the edit.
     """
-    written = generated | {
-        f
-        for f in ("title", "description", "caption", "tags")
-        if candidate.get(f) != original.get(f)
-    }
+    written = generated
     with sidecars.sidecar_mutation_lock.held():
         fresh = sidecars._load_metadata(path)
         applied: set[str] = set()
@@ -437,13 +432,24 @@ async def regenerate_ai_metadata(
                             candidate[f] = ""
                 # The OpenAI request blocks for seconds; keep it off the event
                 # loop so the rest of the site keeps serving meanwhile.
-                candidate = await asyncio.to_thread(
-                    ai_metadata._populate_missing_metadata,
-                    path,
-                    candidate,
-                    only_fields=fields,
-                    persist=False,
+                worker = asyncio.create_task(
+                    asyncio.to_thread(
+                        ai_metadata._populate_missing_metadata,
+                        path,
+                        candidate,
+                        only_fields=fields,
+                        persist=False,
+                    )
                 )
+                try:
+                    candidate = await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    # to_thread cannot stop a running worker. Keep this image
+                    # claimed until it exits so cancellation cannot start a
+                    # duplicate paid request for the same image.
+                    with contextlib.suppress(Exception):
+                        await worker
+                    raise
                 ai_status = (candidate.get("ai_details") or {}).get("status")
                 if force and ai_status != "success":
                     errors.append(
