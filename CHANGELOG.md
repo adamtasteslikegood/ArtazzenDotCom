@@ -47,7 +47,7 @@ All notable changes to this project will be documented in this file.
   cost at the current limit, and what one image can cost including its
   automatic retries.
 - Pull-request environments can fill their empty image volume on their own.
-  `railway.json` starts them (and only them) through
+  They (and only they) start through
   `scripts/seed_images.py start`, which downloads one seed archive from the
   read-only link in `SEED_ARCHIVE_URL`, unpacks it into `IMAGES_DIR` and then
   runs the `Procfile` command. Files already on the volume are kept,
@@ -63,6 +63,13 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Railway settings moved from `railway.json` (Config as Code, deprecated) to
+  Infrastructure as Code in `.railway/railway.ts`. The seeding start command
+  for pull-request previews now belongs to `staging-dev`, which previews copy,
+  and falls back to the `Procfile` line on branches without
+  `scripts/seed_images.py`. Production still starts from the `Procfile`.
+  Railway does not read `.railway/` on deploy: the file takes effect only when
+  `railway config apply` is run (`.railway/README.md`).
 - The text under each thumbnail in the gallery and on collection pages is now
   the artwork's caption, shown whole (six lines at most), instead of the first
   two lines of its description. An artwork with no caption shows its title

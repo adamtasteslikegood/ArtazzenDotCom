@@ -375,9 +375,10 @@ Railway can spin up isolated environments for each pull request, giving reviewer
 
 A new preview's image volume is empty. Two ways to fill it:
 
-**Automatically, from a seed archive.** `railway.json` gives pull-request
-environments (and only those) the start command
-`python scripts/seed_images.py start`. It downloads one archive, unpacks it
+**Automatically, from a seed archive.** Pull-request environments are copies
+of `staging-dev`, and `.railway/railway.ts` gives `staging-dev` the start
+command `python scripts/seed_images.py start` (a branch without the script
+falls back to the `Procfile` line). On `staging-dev` itself nothing is copied. It downloads one archive, unpacks it
 into `IMAGES_DIR` and then runs the `Procfile`'s web command. It runs in the
 start command because Railway does not mount volumes during a pre-deploy
 command. Files already on the volume are never overwritten, so edits made in a
@@ -411,10 +412,11 @@ do not get those credentials. They get a presigned link:
   or the environment is the production one. `start` also copies nothing unless
   the name ends in `-pr-<number>`, which is how Railway names pull-request
   environments, so it is safe as the start command of any environment.
-- **`railway.json` stops being read on 2026-12-01** (Railway has deprecated
-  Config as Code). Its replacement, `.railway/railway.ts`, is applied to one
-  environment at a time and has no pull-request override. See `TODOS.md` for
-  the two ways to keep automatic seeding after that date.
+- **Railway reads `.railway/railway.ts` only when it is applied by hand**
+  (`railway config plan`, then `railway config apply`, one environment at a
+  time). A merge does not apply it. Infrastructure as Code has no
+  pull-request override, which is why the start command lives on
+  `staging-dev`. Steps are in `.railway/README.md`.
 
 Upload or refresh the archive from a machine that has the local seed set
 (`test_data/images`, never committed). This is the only place the bucket's
@@ -551,7 +553,7 @@ Static/                  # Mounted at /static (preserve capital S)
 artazzen-design-system/  # Design system spec and tokens
 scripts/                 # ahead-behind.sh, generate_agents_md.py, migrate_v2.py, migrate_v3.py,
                          # seed_images.py + seed-env-images.sh (fill a PR environment's volume)
-railway.json             # PR environments only: start through scripts/seed_images.py
+.railway/                # Railway IaC (railway.ts): applied by hand, never read on deploy
 docs/agent-handbook.md   # Agent Handbook source (imported by CLAUDE.md via @)
 .claude/                 # Claude Code hooks + settings
 tests/test_main.py       # Pytest suite
@@ -698,7 +700,7 @@ Images are always served from `/images` (`media.PublicImageFiles`), with or with
 
 ### PR environment images
 
-A PR environment's volume starts empty; the repository holds no artwork. `railway.json` makes PR environments (only) start with `python scripts/seed_images.py start`, which downloads the seed archive behind the read-only link in `SEED_ARCHIVE_URL` and unpacks it into `IMAGES_DIR` (never overwriting a file already on the volume, never in production) and then runs the `Procfile` web command. Staging and production start from the `Procfile` directly. `scripts/seed-env-images.sh` fills a volume by hand over `railway ssh`. Environments never hold the bucket's keys (`SEED_S3_*`): only `seed_images.py push` and `link` use them, on a trusted machine. Setup is in `BRANCHING_STRATEGY.md` under "Seeding preview images".
+A PR environment's volume starts empty; the repository holds no artwork. PR environments are copies of `staging-dev`, and `.railway/railway.ts` gives `staging-dev` (only) the start command `python scripts/seed_images.py start` (with a Procfile fallback for branches without the script). It which downloads the seed archive behind the read-only link in `SEED_ARCHIVE_URL` and unpacks it into `IMAGES_DIR` (never overwriting a file already on the volume, never in production) and then runs the `Procfile` web command. On `staging-dev` the seeder copies nothing, since only `<name>-pr-<n>` environments are seeded; production starts from the `Procfile` directly. Railway reads `.railway/` only when `railway config apply` is run (see `.railway/README.md`). `scripts/seed-env-images.sh` fills a volume by hand over `railway ssh`. Environments never hold the bucket's keys (`SEED_S3_*`): only `seed_images.py push` and `link` use them, on a trusted machine. Setup is in `BRANCHING_STRATEGY.md` under "Seeding preview images".
 
 ### Cloudflare cache purge
 
