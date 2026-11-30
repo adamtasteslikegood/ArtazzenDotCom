@@ -14,12 +14,12 @@ changes nothing in Railway. A change takes effect only when someone runs
 | ------------------------------- | ------------------------------ | ------------------ |
 | Builder                         | Railpack, build environment V3 | same               |
 | Start command                   | seeding start (below)          | none: the Procfile |
-| Variables (names, `preserve()`) | the 14 shared ones             | those and 3 more   |
+| Variables (names, `preserve()`) | 14 shared + `SEED_ARCHIVE_URL` | 14 shared + 3 more |
 
 Production also declares `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID` and
 `UPSCALER_URL`. Values stay in Railway; `preserve()` only declares a name so
 `config plan` keeps the value. Before you set a new variable in the dashboard
-(for example `SEED_ARCHIVE_URL`, `MAX_UPLOAD_SIZE_MB` or `FIRE_OPAL_PAYLINK_URL`),
+(for example `MAX_UPLOAD_SIZE_MB` or `FIRE_OPAL_PAYLINK_URL`),
 add it to `env` in `railway.ts`, or the next plan rejects the service.
 
 Left out on purpose, so they stay as they are in the dashboard: the GitHub
@@ -52,6 +52,8 @@ Run from the repository root, with the Railway CLI logged in.
 ```bash
 npm ci --prefix .railway       # the IaC SDK (railway 3.17.0), only for plan/apply
 railway link                   # ArtazZen.com / staging-dev / ArtazzenDotCom
+# Set SEED_ARCHIVE_URL on staging-dev first (the link from
+# `python scripts/seed_images.py link`); the file declares it there.
 railway config migrate status  # expected to list no service (railway.json was auto-detected)
 railway config plan            # review: see "What plan should show"
 railway config apply
@@ -73,8 +75,12 @@ Stop and do not apply if the plan removes or changes anything else.
 
 Apply `staging-dev` before the pull request that deletes `railway.json` is
 merged. Otherwise previews opened between the merge and the apply start with an
-empty image volume. Seeding also needs `SEED_ARCHIVE_URL` on `staging-dev`
-(see `BRANCHING_STRATEGY.md`, "Seeding preview images").
+empty image volume. Seeding also needs `SEED_ARCHIVE_URL` set on `staging-dev`
+(see `BRANCHING_STRATEGY.md`, "Seeding preview images"); without it a preview
+logs `Seed skipped: SEED_ARCHIVE_URL is not set.` and starts empty.
 
-To check it worked, open a preview and look for `Seed skipped`, `Seeded ...` or
+After applying, read the staging-dev service settings back and check the start
+command, then open or redeploy a preview.
+
+To check it worked, open a preview and look for `Seeded ...` or
 `Seed found nothing` in its deploy log.

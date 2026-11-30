@@ -1752,6 +1752,9 @@ def test_railway_iac_seeds_previews_through_staging_only():
     )
     assert "const isStaging = ctx.isEnvironment('staging-dev');" in source
     assert source.count("startCommand") == 1
+    # Previews copy staging-dev's variables, including the seed link.
+    assert "if (isStaging) {" in source
+    assert "env.SEED_ARCHIVE_URL = preserve();" in source
 
 
 def _railway_iac_start_command() -> str:

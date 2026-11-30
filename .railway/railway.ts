@@ -44,6 +44,12 @@ export default defineRailway((ctx) => {
     OPENAI_TIMEOUT_SECONDS: preserve(),
     S3_BUCKET_NAME: preserve(),
   };
+  if (isStaging) {
+    // The read-only seed link previews download from (BRANCHING_STRATEGY.md,
+    // "Seeding preview images"). Set it on staging-dev before the first plan;
+    // previews copy it. Never set it in production.
+    env.SEED_ARCHIVE_URL = preserve();
+  }
   if (isProduction) {
     // Set only in production (as of 2026-11-30).
     env.CLOUDFLARE_API_TOKEN = preserve();
