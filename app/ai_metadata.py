@@ -294,7 +294,10 @@ def _request_openai_metadata(
             )
             response.raise_for_status()
             payload = response.json()
-    except httpx.TimeoutException as exc:
+    except httpx.ReadTimeout as exc:
+        # Only the reply wait scales with the AI settings; connect, write and
+        # pool timeouts are transient and fall through to error_http, which
+        # keeps the normal retry budget.
         logger.warning(
             "OpenAI metadata request timed out after %.0f s: %s", timeout_seconds, exc
         )

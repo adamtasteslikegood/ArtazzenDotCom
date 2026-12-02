@@ -5300,3 +5300,54 @@ def test_regenerate_marks_provenance_for_whitespace_only_field(monkeypatch, tmp_
     stored = json.loads(sidecar.read_text())
     assert stored["caption"] == "AI Caption"
     assert "caption" in stored["ai_fields"]
+
+
+def test_connect_timeout_stays_retryable(monkeypatch, tmp_path):
+    """Only a read timeout is settings-bound; a connect timeout is retried."""
+
+    class ConnectTimingOutClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def post(self, *_args, **_kwargs):
+            request = gallery_app.httpx.Request(
+                "POST", "https://api.openai.com/v1/responses"
+            )
+            raise gallery_app.httpx.ConnectTimeout("no route", request=request)
+
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    image_path = image_root / "stuck.jpg"
+    image_path.touch()
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_prepare_image_for_openai",
+        lambda _path: "data:image/jpeg;base64,eA==",
+    )
+    monkeypatch.setattr(gallery_app.httpx, "Client", ConnectTimingOutClient)
+
+    result = gallery_app._request_openai_metadata(image_path, {}, ["title"])
+    assert result["details"]["status"] == "error_http"
+
+    details = dict(result["details"])
+    details["attempted_at"] = (
+        time.time() - gallery_app.config.AI_RETRY_DELAY_SECONDS - 1
+    )
+    metadata = {"title": "", "ai_details": details}
+    key = gallery_app.ai_metadata._retry_key(image_path)
+    monkeypatch.setitem(
+        gallery_app.ai_metadata._auto_retries,
+        key,
+        (gallery_app.ai_metadata._file_signature(image_path), 0, 0.0),
+    )
+    assert gallery_app.ai_metadata._auto_retry_due(image_path, metadata)
