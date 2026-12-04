@@ -120,6 +120,11 @@ All notable changes to this project will be documented in this file.
   not retry an image until the model, effort or token limit changes; a change
   grants a fresh retry budget (#251).
   Sidecars record those settings in `ai_details.request_settings`.
+- The watcher drops an AI result when the image file was replaced or deleted
+  while the request ran, as admin regeneration already did. It used to write
+  the old image's title, caption and tags onto the replacement's sidecar.
+- A review page AI button no longer clears its field when the AI returns
+  nothing for it: the request reports an error and the field keeps its value.
 
 ## [0.4.0] - 2026-10-11
 
