@@ -937,10 +937,13 @@ async def soft_delete_image(
     if (trash_dir / trash_name).exists():
         stem, suffix = image_path.stem, image_path.suffix
         trash_name = f"{stem}_{int(time.time())}{suffix}"
-    shutil.move(str(image_path), str(trash_dir / trash_name))
-    if sidecar_path.exists():
-        trash_sidecar = Path(trash_name).with_suffix(".json").name
-        shutil.move(str(sidecar_path), str(trash_dir / trash_sidecar))
+    # Under the sidecar lock, so an AI write that has just checked the image
+    # is still there finishes first and its sidecar is moved with the image.
+    with sidecars.sidecar_mutation_lock.held():
+        shutil.move(str(image_path), str(trash_dir / trash_name))
+        if sidecar_path.exists():
+            trash_sidecar = Path(trash_name).with_suffix(".json").name
+            shutil.move(str(sidecar_path), str(trash_dir / trash_sidecar))
     media.remove_derivatives(image_path.name)
     background_tasks.add_task(media.purge_public, image_path.name)
     logger.info("Soft-deleted %s to .trash/", image_name)

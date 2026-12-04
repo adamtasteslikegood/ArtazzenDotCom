@@ -5137,6 +5137,52 @@ def test_watcher_does_not_recreate_sidecar_of_deleted_image(monkeypatch, tmp_pat
     assert not sidecar.exists()
 
 
+def test_delete_waits_for_a_watcher_write_in_progress(monkeypatch, tmp_path):
+    """A delete cannot land between the watcher's image check and its write."""
+    from fastapi import BackgroundTasks
+
+    from app import routes_admin
+
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    image_path = image_root / "gone.jpg"
+    image_path.write_bytes(b"soon deleted")
+    sidecar = image_path.with_suffix(".json")
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_request_openai_metadata",
+        lambda _path, _meta, _fields: {
+            "title": "AI Title",
+            "details": {"status": "success", "attempted_at": time.time()},
+        },
+    )
+    writing = threading.Event()
+    deleted = threading.Event()
+    real_persist = gallery_app.ai_metadata._persist_populated_fields
+
+    def slow_persist(*args):
+        # The image check has passed; give a delete the chance to slip in.
+        writing.set()
+        deleted.wait(timeout=0.5)
+        return real_persist(*args)
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_persist_populated_fields", slow_persist
+    )
+    scan = threading.Thread(target=gallery_app.watcher._scan_pending_files)
+    scan.start()
+    assert writing.wait(timeout=2)
+    asyncio.run(routes_admin.soft_delete_image("gone.jpg", BackgroundTasks(), _=None))
+    deleted.set()
+    scan.join(timeout=5)
+    assert not scan.is_alive()
+
+    assert (image_root / ".trash" / "gone.jpg").is_file()
+    assert not sidecar.exists()
+
+
 def test_cancelled_regenerate_keeps_claim_until_worker_finishes(monkeypatch, tmp_path):
     """Cancelling the handler must not expose a still-running paid request."""
     image_root = tmp_path / "images"
