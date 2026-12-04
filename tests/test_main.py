@@ -5041,6 +5041,75 @@ def test_regenerate_discards_result_when_image_is_replaced(monkeypatch, tmp_path
     assert sidecar.read_bytes() == before
 
 
+def test_watcher_discards_result_when_image_is_replaced(monkeypatch, tmp_path):
+    """The watcher's own request must not describe a replaced image either."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    image_path = image_root / "fresh.jpg"
+    image_path.write_bytes(b"first upload")
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    sent = []
+
+    def request_while_image_is_replaced(_path, _meta, _fields):
+        sent.append(image_path.read_bytes())
+        if len(sent) == 1:
+            image_path.write_bytes(b"a different image under the same name")
+        return {
+            "title": f"Title for upload {len(sent)}",
+            "details": {"status": "success", "attempted_at": time.time()},
+        }
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_request_openai_metadata",
+        request_while_image_is_replaced,
+    )
+
+    gallery_app.watcher._scan_pending_files()
+    stored = json.loads(image_path.with_suffix(".json").read_text())
+    assert stored["title"] == ""
+    assert stored["ai_details"] == {}
+
+    # The replacement is a new file, so the next scan sends it without delay.
+    gallery_app.watcher._scan_pending_files()
+    assert sent == [b"first upload", b"a different image under the same name"]
+    stored = json.loads(image_path.with_suffix(".json").read_text())
+    assert stored["title"] == "Title for upload 2"
+
+
+def test_watcher_does_not_recreate_sidecar_of_deleted_image(monkeypatch, tmp_path):
+    """An image deleted during the watcher's request leaves no sidecar behind."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    image_path = image_root / "gone.jpg"
+    image_path.write_bytes(b"soon deleted")
+    sidecar = image_path.with_suffix(".json")
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+
+    def request_while_image_is_deleted(_path, _meta, _fields):
+        image_path.unlink()
+        sidecar.unlink()
+        return {
+            "title": "Title for the deleted image",
+            "details": {"status": "success", "attempted_at": time.time()},
+        }
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_request_openai_metadata",
+        request_while_image_is_deleted,
+    )
+
+    gallery_app.watcher._scan_pending_files()
+    assert not sidecar.exists()
+
+
 def test_cancelled_regenerate_keeps_claim_until_worker_finishes(monkeypatch, tmp_path):
     """Cancelling the handler must not expose a still-running paid request."""
     image_root = tmp_path / "images"

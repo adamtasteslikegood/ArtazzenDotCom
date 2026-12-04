@@ -641,6 +641,7 @@ def _populate_missing_metadata(
         return metadata
 
     attempt_started_at = time.time()
+    image_signature = _file_signature(image_path)
     try:
         result = _request_openai_metadata(image_path, metadata, needed_fields)
     except Exception:
@@ -687,7 +688,13 @@ def _populate_missing_metadata(
     metadata.setdefault("detected_at", time.time())
     metadata.setdefault("status", "pending")
     if persist:
-        return _persist_populated_fields(image_path, metadata, applied_fields)
+        with sidecars.sidecar_mutation_lock.held():
+            if _file_signature(image_path) != image_signature:
+                # The image was replaced or deleted during the request, so
+                # this result describes other bytes: write nothing. A
+                # replacement is a new file to the next scan.
+                return sidecars._load_metadata(image_path)
+            return _persist_populated_fields(image_path, metadata, applied_fields)
     return metadata
 
 
