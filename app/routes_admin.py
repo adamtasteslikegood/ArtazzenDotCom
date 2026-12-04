@@ -523,6 +523,15 @@ async def regenerate_ai_metadata(
                         if ai_status == "success"
                         else set()
                     )
+                    if force and not generated:
+                        errors.append(
+                            {
+                                "name": fname,
+                                "error": "AI returned none of the requested fields; "
+                                "sidecar left unchanged",
+                            }
+                        )
+                        continue
                     merge_worker = asyncio.create_task(
                         asyncio.to_thread(
                             _merge_regenerated_and_reset,

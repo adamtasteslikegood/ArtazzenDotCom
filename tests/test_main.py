@@ -3092,6 +3092,7 @@ def test_regenerate_with_fields_preserves_omitted_target(monkeypatch, tmp_path):
         "_populate_missing_metadata",
         lambda path, meta, only_fields=None, persist=True: {
             **meta,
+            "caption": "AI caption",
             "ai_details": {"status": "success"},
         },
     )
@@ -3115,8 +3116,51 @@ def test_regenerate_with_fields_preserves_omitted_target(monkeypatch, tmp_path):
     meta = payload["updated"][0]["metadata"]
     assert meta["title"] == "Keep"
     assert meta["description"] == "Keep"
-    assert meta["caption"] == "Keep"
+    assert meta["caption"] == "AI caption"
     assert meta["tags"] == ["keep"]
+
+
+def test_forced_regenerate_reports_success_without_requested_fields_as_error(
+    monkeypatch, tmp_path
+):
+    """A successful response that generated nothing must not report an update."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    sidecar = _write_regen_sidecar(image_root)
+    before = sidecar.read_bytes()
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_populate_missing_metadata",
+        lambda path, meta, only_fields=None, persist=True: {
+            **meta,
+            "ai_details": {"status": "success"},
+        },
+    )
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+
+    response = asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request(
+                {
+                    "images": ["regen_test.jpg"],
+                    "fields": ["title"],
+                    "force": True,
+                }
+            ),
+            _=None,
+        )
+    )
+    payload = json.loads(response.body)
+
+    assert payload["updated"] == []
+    assert payload["errors"] == [
+        {
+            "name": "regen_test.jpg",
+            "error": "AI returned none of the requested fields; sidecar left unchanged",
+        }
+    ]
+    assert sidecar.read_bytes() == before
 
 
 # ---------------------------------------------------------------------------
