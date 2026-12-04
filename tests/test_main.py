@@ -50,6 +50,13 @@ def disable_ambient_openai_credentials(monkeypatch):
     monkeypatch.setattr(gallery_app.ai_metadata, "_get_openai_api_key", lambda: None)
 
 
+def _write_test_sidecar_atomically(path: Path, contents: str) -> None:
+    """Publish a watched test sidecar without exposing a truncated file."""
+    staged = path.with_name(f".{path.name}.tmp")
+    staged.write_text(contents)
+    os.replace(staged, path)
+
+
 def setup_function(function):
     """Create a dummy image file for testing."""
     if not IMAGES_DIR.exists():
@@ -63,11 +70,10 @@ def setup_function(function):
     if not dummy_sidecar_path.exists():
         # TestClient startup runs the watcher in another thread. Publish the
         # complete fixture atomically so it can never parse a truncated file.
-        staged_sidecar = dummy_sidecar_path.with_name(".test_image.json.tmp")
-        staged_sidecar.write_text(
-            '{"title": "Test Image", "description": "A test image."}'
+        _write_test_sidecar_atomically(
+            dummy_sidecar_path,
+            '{"title": "Test Image", "description": "A test image."}',
         )
-        os.replace(staged_sidecar, dummy_sidecar_path)
 
 
 def teardown_function(function):
@@ -102,8 +108,9 @@ def test_read_root(client: TestClient):
 
 
 def _approve_test_image():
-    (IMAGES_DIR / "test_image.json").write_text(
-        '{"title": "Test Image", "description": "A test image.", "status": "approved"}'
+    _write_test_sidecar_atomically(
+        IMAGES_DIR / "test_image.json",
+        '{"title": "Test Image", "description": "A test image.", "status": "approved"}',
     )
 
 
