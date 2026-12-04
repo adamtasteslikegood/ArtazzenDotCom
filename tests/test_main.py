@@ -5137,6 +5137,55 @@ def test_watcher_does_not_recreate_sidecar_of_deleted_image(monkeypatch, tmp_pat
     assert not sidecar.exists()
 
 
+def test_ai_population_skips_image_deleted_before_signature(monkeypatch, tmp_path):
+    """A stale watcher path must not make a paid call or recreate a sidecar."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    image_path = image_root / "gone.jpg"
+    sidecar = image_path.with_suffix(".json")
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+
+    def unexpected_request(*_args):
+        raise AssertionError("missing image must not be sent to OpenAI")
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_request_openai_metadata", unexpected_request
+    )
+
+    result = gallery_app.ai_metadata._populate_missing_metadata(
+        image_path,
+        {"title": "", "description": "", "ai_details": {}},
+        persist=True,
+    )
+
+    assert result["title"] == ""
+    assert not sidecar.exists()
+
+
+def test_regeneration_merge_rejects_missing_initial_image(monkeypatch, tmp_path):
+    """Admin regeneration cannot write a sidecar when its snapshot was missing."""
+    from app import routes_admin
+
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    image_path = image_root / "gone.jpg"
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+
+    stored = routes_admin._merge_regenerated(
+        image_path,
+        {"title": ""},
+        {"title": "AI title", "ai_details": {"status": "success"}},
+        {"title"},
+        (0, 0, 0),
+    )
+
+    assert stored is None
+    assert not image_path.with_suffix(".json").exists()
+
+
 def test_delete_waits_for_a_watcher_write_in_progress(monkeypatch, tmp_path):
     """A delete cannot land between the watcher's image check and its write."""
     from fastapi import BackgroundTasks

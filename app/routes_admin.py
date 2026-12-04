@@ -341,7 +341,9 @@ def _merge_regenerated(
     """
     written = generated
     with sidecars.sidecar_mutation_lock.held():
-        if ai_metadata._file_signature(path) != image_signature:
+        if image_signature == (0, 0, 0) or (
+            ai_metadata._file_signature(path) != image_signature
+        ):
             return None
         fresh = sidecars._load_metadata(path)
         applied: set[str] = set()

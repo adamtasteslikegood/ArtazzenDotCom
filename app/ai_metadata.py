@@ -647,6 +647,13 @@ def _populate_missing_metadata(
 
     attempt_started_at = time.time()
     image_signature = _file_signature(image_path)
+    if image_signature == (0, 0, 0):
+        # A scan can retain a path that an admin deleted just before this
+        # worker starts. Do not spend an API request or recreate an orphaned
+        # sidecar for a file that was already gone at the snapshot point.
+        if not persist:
+            raise FileNotFoundError(image_path)
+        return sidecars._load_metadata(image_path)
     try:
         result = _request_openai_metadata(image_path, metadata, needed_fields)
     except Exception:
