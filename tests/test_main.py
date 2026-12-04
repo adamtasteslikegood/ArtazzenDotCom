@@ -5148,11 +5148,22 @@ def test_cancelled_regenerate_keeps_claim_until_worker_finishes(monkeypatch, tmp
         await asyncio.sleep(0)
         with gallery_app.ai_metadata._claim_request(image_path) as claimed:
             assert not claimed
+        # A second cancellation (anyio scopes, as under BaseHTTPMiddleware,
+        # re-deliver it while the handler is still unwinding) must not free
+        # the image either.
+        task.cancel()
+        await asyncio.sleep(0.05)
+        with gallery_app.ai_metadata._claim_request(image_path) as claimed:
+            assert not claimed
         release.set()
         with pytest.raises(asyncio.CancelledError):
             await task
-        with gallery_app.ai_metadata._claim_request(image_path) as claimed:
-            assert claimed
+        for _ in range(200):
+            with gallery_app.ai_metadata._claim_request(image_path) as claimed:
+                if claimed:
+                    break
+            await asyncio.sleep(0.01)
+        assert claimed
 
     asyncio.run(scenario())
 

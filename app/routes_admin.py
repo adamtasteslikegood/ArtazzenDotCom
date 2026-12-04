@@ -316,6 +316,13 @@ def _is_blank(value: Any) -> bool:
     return not str(value or "").strip()
 
 
+def _release_when_done(
+    worker: asyncio.Task[Any], held: contextlib.ExitStack[Any]
+) -> None:
+    """Release what `held` holds (an image claim) once `worker` has finished."""
+    worker.add_done_callback(lambda _done: held.close())
+
+
 def _merge_regenerated(
     path: Path,
     original: dict[str, Any],
@@ -413,7 +420,8 @@ async def regenerate_ai_metadata(
             else ai_metadata._claim_request(path)
         )
         try:
-            with claim as claimed:
+            with contextlib.ExitStack() as held:
+                claimed = held.enter_context(claim)
                 if not claimed:
                     errors.append(
                         {
@@ -450,9 +458,10 @@ async def regenerate_ai_metadata(
                 except asyncio.CancelledError:
                     # to_thread cannot stop a running worker. Keep this image
                     # claimed until it exits so cancellation cannot start a
-                    # duplicate paid request for the same image.
-                    with contextlib.suppress(Exception):
-                        await worker
+                    # duplicate paid request for the same image. The worker
+                    # releases the claim itself: waiting for it here would
+                    # release early if this handler is cancelled again.
+                    _release_when_done(worker, held.pop_all())
                     raise
                 ai_status = (candidate.get("ai_details") or {}).get("status")
                 if force and ai_status != "success":
