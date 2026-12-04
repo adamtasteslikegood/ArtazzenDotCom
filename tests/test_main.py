@@ -44,6 +44,12 @@ def authed_client(monkeypatch):
         yield c
 
 
+@pytest.fixture(autouse=True)
+def disable_ambient_openai_credentials(monkeypatch):
+    """Tests opt into stubbed AI explicitly; never use a developer's real key."""
+    monkeypatch.setattr(gallery_app.ai_metadata, "_get_openai_api_key", lambda: None)
+
+
 def setup_function(function):
     """Create a dummy image file for testing."""
     if not IMAGES_DIR.exists():
@@ -55,8 +61,13 @@ def setup_function(function):
     # Create a dummy sidecar file
     dummy_sidecar_path = IMAGES_DIR / "test_image.json"
     if not dummy_sidecar_path.exists():
-        with open(dummy_sidecar_path, "w") as f:
-            f.write('{"title": "Test Image", "description": "A test image."}')
+        # TestClient startup runs the watcher in another thread. Publish the
+        # complete fixture atomically so it can never parse a truncated file.
+        staged_sidecar = dummy_sidecar_path.with_name(".test_image.json.tmp")
+        staged_sidecar.write_text(
+            '{"title": "Test Image", "description": "A test image."}'
+        )
+        os.replace(staged_sidecar, dummy_sidecar_path)
 
 
 def teardown_function(function):
