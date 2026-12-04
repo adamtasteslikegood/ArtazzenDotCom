@@ -5174,8 +5174,17 @@ def test_delete_waits_for_a_watcher_write_in_progress(monkeypatch, tmp_path):
     scan = threading.Thread(target=gallery_app.watcher._scan_pending_files)
     scan.start()
     assert writing.wait(timeout=2)
-    asyncio.run(routes_admin.soft_delete_image("gone.jpg", BackgroundTasks(), _=None))
-    deleted.set()
+
+    async def delete_without_blocking_the_loop():
+        task = asyncio.create_task(
+            routes_admin.soft_delete_image("gone.jpg", BackgroundTasks(), _=None)
+        )
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        deleted.set()
+        await task
+
+    asyncio.run(delete_without_blocking_the_loop())
     scan.join(timeout=5)
     assert not scan.is_alive()
 

@@ -930,20 +930,25 @@ async def soft_delete_image(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Image not found"
         )
-    trash_dir = config.IMAGES_DIR / ".trash"
-    trash_dir.mkdir(exist_ok=True)
-    sidecar_path = image_path.with_suffix(".json")
-    trash_name = image_path.name
-    if (trash_dir / trash_name).exists():
-        stem, suffix = image_path.stem, image_path.suffix
-        trash_name = f"{stem}_{int(time.time())}{suffix}"
-    # Under the sidecar lock, so an AI write that has just checked the image
-    # is still there finishes first and its sidecar is moved with the image.
-    with sidecars.sidecar_mutation_lock.held():
-        shutil.move(str(image_path), str(trash_dir / trash_name))
-        if sidecar_path.exists():
-            trash_sidecar = Path(trash_name).with_suffix(".json").name
-            shutil.move(str(sidecar_path), str(trash_dir / trash_sidecar))
+
+    def _move_to_trash() -> None:
+        trash_dir = config.IMAGES_DIR / ".trash"
+        trash_dir.mkdir(exist_ok=True)
+        sidecar_path = image_path.with_suffix(".json")
+        trash_name = image_path.name
+        if (trash_dir / trash_name).exists():
+            stem, suffix = image_path.stem, image_path.suffix
+            trash_name = f"{stem}_{int(time.time())}{suffix}"
+        # Under the sidecar lock, so an AI write that has just checked the image
+        # is still there finishes first and its sidecar is moved with the image.
+        # This helper runs in a worker because acquiring the lock can block.
+        with sidecars.sidecar_mutation_lock.held():
+            shutil.move(str(image_path), str(trash_dir / trash_name))
+            if sidecar_path.exists():
+                trash_sidecar = Path(trash_name).with_suffix(".json").name
+                shutil.move(str(sidecar_path), str(trash_dir / trash_sidecar))
+
+    await asyncio.to_thread(_move_to_trash)
     media.remove_derivatives(image_path.name)
     background_tasks.add_task(media.purge_public, image_path.name)
     logger.info("Soft-deleted %s to .trash/", image_name)
