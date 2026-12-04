@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 import main as gallery_app
-from app import config
+from app import config, routes_admin
 from main import ALLOWED_IMAGE_EXTENSIONS, IMAGES_DIR, app
 
 
@@ -767,6 +767,33 @@ def test_request_incomplete_response_returns_error(monkeypatch, tmp_path):
     assert result["details"]["status"] == "error_incomplete"
     assert "max_output_tokens" in result["details"]["error"]
     assert result["title"] == ""
+
+
+def test_request_failed_response_stays_retryable(monkeypatch, tmp_path):
+    """A provider-side failed response keeps the normal retry budget."""
+    payload = {
+        "id": "resp_test",
+        "status": "failed",
+        "error": {"code": "server_error"},
+        "usage": {},
+        "output": [],
+    }
+    _patch_openai_transport(monkeypatch, payload)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    image_path = tmp_path / "x.jpg"
+    image_path.touch()
+
+    result = gallery_app._request_openai_metadata(image_path, {}, ["title"])
+    assert result["details"]["status"] == "error_response"
+
+    result["details"]["attempted_at"] = (
+        time.time() - gallery_app.config.AI_RETRY_DELAY_SECONDS - 1
+    )
+    assert gallery_app.ai_metadata._auto_retry_due(
+        image_path, {"title": "", "ai_details": result["details"]}
+    )
 
 
 def test_request_fenced_json_parses(monkeypatch, tmp_path):
@@ -5164,6 +5191,71 @@ def test_cancelled_regenerate_keeps_claim_until_worker_finishes(monkeypatch, tmp
                     break
             await asyncio.sleep(0.01)
         assert claimed
+
+    asyncio.run(scenario())
+
+
+def test_cancelled_regenerate_keeps_claim_until_merge_finishes(monkeypatch, tmp_path):
+    """Cancellation during the merge must not expose its image or skip reset."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    started = threading.Event()
+    release = threading.Event()
+    resets = []
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_populate_missing_metadata",
+        lambda path, meta, only_fields=None, persist=True: {
+            **meta,
+            "caption": "AI Caption",
+            "ai_fields": ["caption"],
+            "ai_generated": True,
+            "ai_details": {"status": "success"},
+        },
+    )
+
+    def blocking_merge(path, original, candidate, generated, image_signature):
+        started.set()
+        assert release.wait(timeout=5)
+        return candidate
+
+    monkeypatch.setattr(routes_admin, "_merge_regenerated", blocking_merge)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_reset_auto_retry_budget",
+        lambda path: resets.append(path),
+    )
+    image_path = gallery_app.sidecars._resolve_image_path("regen_test.jpg")
+
+    async def scenario():
+        task = asyncio.create_task(
+            gallery_app.regenerate_ai_metadata(
+                _regen_request({"images": ["regen_test.jpg"], "fields": ["caption"]}),
+                _=None,
+            )
+        )
+        assert await asyncio.to_thread(started.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        with gallery_app.ai_metadata._claim_request(image_path) as claimed:
+            assert not claimed
+
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        for _ in range(200):
+            with gallery_app.ai_metadata._claim_request(image_path) as claimed:
+                if claimed:
+                    break
+            await asyncio.sleep(0.01)
+        assert claimed
+        assert resets == [image_path]
 
     asyncio.run(scenario())
 

@@ -323,7 +323,12 @@ def _request_openai_metadata(
     payload_status = payload.get("status")
     if payload_status and payload_status != "completed":
         reason = (payload.get("incomplete_details") or {}).get("reason", "")
-        details["status"] = "error_incomplete"
+        # Only an incomplete response is settings-bound (for example, the
+        # model exhausted max_output_tokens). Provider-side failed/cancelled
+        # responses are transient and must retain the normal retry budget.
+        details["status"] = (
+            "error_incomplete" if payload_status == "incomplete" else "error_response"
+        )
         details["error"] = f"OpenAI response status '{payload_status}'" + (
             f" ({reason})" if reason else ""
         )

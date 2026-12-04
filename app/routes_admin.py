@@ -360,6 +360,20 @@ def _merge_regenerated(
         return fresh
 
 
+def _merge_regenerated_and_reset(
+    path: Path,
+    original: dict[str, Any],
+    candidate: dict[str, Any],
+    generated: set[str],
+    image_signature: tuple[int, int, int],
+) -> dict[str, Any] | None:
+    """Merge a regeneration and reset its watcher retry budget on success."""
+    stored = _merge_regenerated(path, original, candidate, generated, image_signature)
+    if stored is not None:
+        ai_metadata._reset_auto_retry_budget(path)
+    return stored
+
+
 @router.post("/admin/ai/regenerate", response_class=JSONResponse)
 async def regenerate_ai_metadata(
     request: Request,
@@ -507,14 +521,24 @@ async def regenerate_ai_metadata(
                         if ai_status == "success"
                         else set()
                     )
-                    stored = await asyncio.to_thread(
-                        _merge_regenerated,
-                        path,
-                        original,
-                        candidate,
-                        generated,
-                        image_signature,
+                    merge_worker = asyncio.create_task(
+                        asyncio.to_thread(
+                            _merge_regenerated_and_reset,
+                            path,
+                            original,
+                            candidate,
+                            generated,
+                            image_signature,
+                        )
                     )
+                    try:
+                        stored = await asyncio.shield(merge_worker)
+                    except asyncio.CancelledError:
+                        # The merge thread may still be writing. Keep the
+                        # image claimed until it has also reset the retry
+                        # budget and finished.
+                        _release_when_done(merge_worker, held.pop_all())
+                        raise
                     if stored is None:
                         errors.append(
                             {
@@ -526,7 +550,6 @@ async def regenerate_ai_metadata(
                             }
                         )
                         continue
-                    ai_metadata._reset_auto_retry_budget(path)
                     updated.append({"name": fname, "metadata": stored})
         except Exception:
             logger.exception("Failed to regenerate metadata for %s", fname)
