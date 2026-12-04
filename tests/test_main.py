@@ -5309,6 +5309,99 @@ def test_forced_regenerate_preserves_field_omitted_from_success(monkeypatch, tmp
     assert stored["ai_fields"] == ["title"]
 
 
+@pytest.mark.parametrize("ai_enabled", [True, False])
+def test_forced_preview_reports_field_the_ai_left_empty(
+    monkeypatch, tmp_path, ai_enabled
+):
+    """The review page's AI button must not get a blank back as a result.
+
+    It sends a forced preview for one field and puts the returned value in
+    the form. The field is blanked before the request, so an empty reply (or
+    no request at all, with AI switched off after an earlier success) used to
+    come back as a successful empty value.
+    """
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    sidecar = _write_regen_sidecar(image_root)
+    current = json.loads(sidecar.read_text())
+    current["ai_details"] = {"status": "success"}
+    sidecar.write_text(json.dumps(current))
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.config,
+        "runtime_ai_config",
+        {**gallery_app.config._get_ai_config(), "enabled": ai_enabled},
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_request_openai_metadata",
+        lambda _path, _meta, _fields: {
+            "description": "",
+            "details": {"status": "success", "attempted_at": time.time()},
+        },
+    )
+
+    response = asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request(
+                {
+                    "images": ["regen_test.jpg"],
+                    "fields": ["description"],
+                    "force": True,
+                    "preview": True,
+                }
+            ),
+            _=None,
+        )
+    )
+    payload = json.loads(response.body)
+    assert payload["updated"] == []
+    assert payload["errors"][0]["name"] == "regen_test.jpg"
+    assert "description" in payload["errors"][0]["error"]
+
+
+def test_forced_preview_keeps_stored_value_for_omitted_field(monkeypatch, tmp_path):
+    """A partial forced preview shows the stored value, not the blank."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_request_openai_metadata",
+        lambda _path, _meta, _fields: {
+            "title": "AI Title",
+            "description": "",
+            "details": {"status": "success", "attempted_at": time.time()},
+        },
+    )
+
+    response = asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request(
+                {
+                    "images": ["regen_test.jpg"],
+                    "fields": ["title", "description"],
+                    "force": True,
+                    "preview": True,
+                }
+            ),
+            _=None,
+        )
+    )
+    payload = json.loads(response.body)
+    assert payload["errors"] == []
+    metadata = payload["updated"][0]["metadata"]
+    assert metadata["title"] == "AI Title"
+    assert metadata["description"] == "Original description"
+
+
 def test_regenerate_does_not_claim_ai_when_every_field_was_edited(
     monkeypatch, tmp_path
 ):

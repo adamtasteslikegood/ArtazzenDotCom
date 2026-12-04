@@ -475,6 +475,23 @@ async def regenerate_ai_metadata(
                     )
                     continue
                 if preview:
+                    if force:
+                        # The targets were blanked before the request. Never
+                        # hand a blank back as a result: the review page puts
+                        # it in the form and marks it AI-generated.
+                        unfilled = [f for f in blank_fields if not candidate.get(f)]
+                        if len(unfilled) == len(blank_fields):
+                            errors.append(
+                                {
+                                    "name": fname,
+                                    "error": "AI returned no "
+                                    + ", ".join(unfilled)
+                                    + "; nothing to preview",
+                                }
+                            )
+                            continue
+                        for f in unfilled:
+                            candidate[f] = original.get(f, candidate[f])
                     updated.append(
                         {"name": fname, "metadata": candidate, "preview": True}
                     )
