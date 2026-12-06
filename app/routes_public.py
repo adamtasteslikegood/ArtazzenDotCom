@@ -375,8 +375,9 @@ async def join(request: Request):
             request,
             title=f"Join the Collective | {config.GALLERY_TITLE}",
             description=(
-                "Join the Artazzen Collective: early-access Fire Opal lifetime "
-                "membership and other ways to support the artists."
+                "Fire Opal is the founding lifetime membership of the Artazzen "
+                "Collective, which is building artist galleries, per-use "
+                "licensing and hand-minted NFTs."
             ),
             breadcrumbs=[
                 {"name": "Gallery", "path": "/"},
