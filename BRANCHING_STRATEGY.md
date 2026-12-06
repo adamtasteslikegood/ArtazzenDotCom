@@ -167,10 +167,11 @@ do not get those credentials. They get a presigned link:
   or the environment is the production one. `start` also copies nothing unless
   the name ends in `-pr-<number>`, which is how Railway names pull-request
   environments, so it is safe as the start command of any environment.
-- **`railway.json` stops being read on 2026-12-01** (Railway has deprecated
-  Config as Code). Its replacement, `.railway/railway.ts`, is applied to one
-  environment at a time and has no pull-request override. See `TODOS.md` for
-  the two ways to keep automatic seeding after that date.
+- **`railway.json` stops being read on 2027-01-01** (Railway has deprecated
+  Config as Code; its docs give that date as the hard cutoff for services that
+  already use the file). Its replacement, `.railway/railway.ts`, is applied to
+  one environment at a time and has no pull-request override. See `TODOS.md`
+  for the two ways to keep automatic seeding after that date.
 
 Upload or refresh the archive from a machine that has the local seed set
 (`test_data/images`, never committed). This is the only place the bucket's
