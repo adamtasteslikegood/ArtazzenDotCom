@@ -4517,6 +4517,53 @@ def test_grids_use_thumbnails_and_detail_uses_display(client, tmp_path, monkeypa
     )
 
 
+def test_artwork_zoom_restores_responsive_image(client, tmp_path, monkeypatch):
+    from shutil import which
+
+    from playwright.sync_api import expect, sync_playwright
+
+    chrome = which("google-chrome") or which("chromium")
+    if not chrome:
+        pytest.skip("Requires Chrome or Chromium")
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(image_root, "zoom.jpg", size=(3200, 1800))
+    media.ensure_derivatives(image_root / "zoom.jpg")
+    origin = "http://testserver"
+
+    def serve(route):
+        if not route.request.url.startswith(origin + "/"):
+            return route.abort()
+        response = client.get(route.request.url)
+        route.fulfill(
+            status=response.status_code,
+            content_type=response.headers["content-type"],
+            body=response.content,
+        )
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=chrome)
+        page = browser.new_page(viewport={"width": 1800, "height": 960})
+        page.route("**/*", serve)
+        page.goto(origin + "/artwork/zoom.jpg")
+        link = page.locator("#artwork-zoom-link")
+        image = page.locator("dialog img")
+        toggle = page.locator("[data-zoom-toggle]")
+        fitted = origin + media.derivative_url("zoom.jpg", 2560)
+        original = origin + media.public_url("zoom.jpg")
+        link.click()
+        expect(image).to_have_js_property("currentSrc", fitted)
+        toggle.click()
+        expect(image).to_have_js_property("currentSrc", original)
+        toggle.click()
+        expect(image).to_have_js_property("currentSrc", fitted)
+        toggle.click()
+        expect(image).to_have_js_property("currentSrc", original)
+        page.keyboard.press("Escape")
+        link.click()
+        expect(image).to_have_js_property("currentSrc", fitted)
+        browser.close()
+
+
 def test_unapproved_collection_cover_falls_back_to_member(tmp_path, monkeypatch):
     image_root = _make_curation_root(tmp_path, monkeypatch)
     _add_real_image(image_root, "member.jpg", collections=["flora"])
