@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+
+{% block page_heading %}Join the Collective{% endblock %}
+
+{% block content %}
+    <main class="join-page">
+        <section class="join-offer{% if feature %} has-feature{% endif %}" aria-labelledby="fire-opal-heading">
+            {% if feature %}
+            <figure class="join-feature">
+                <a href="/artwork/{{ feature.name | urlencode }}"><img src="{{ feature.display_url }}" alt="{{ feature.title }}"></a>
+                <figcaption>{{ feature.title }}, from the gallery</figcaption>
+            </figure>
+            {% endif %}
+            <div class="join-offer-body">
+            <p class="join-eyebrow">Early access</p>
+            <h2 id="fire-opal-heading">Fire Opal Lifetime Membership</h2>
+            <p class="join-description">Fire Opal is the founding tier of the Artazzen Collective, for the people who are here first. The Collective is what this gallery is becoming: a platform where each artist-member has a gallery of their own, and where artwork can be found, licensed and traced back to its source. Join during early access with a single payment and you are a member for life: no renewals, no subscription.</p>
+            <h3 class="join-included-heading">Founding members are first in line for</h3>
+            <ul class="join-included">
+                <li>Your own gallery in the Collective, with your own admin to run it</li>
+                <li>Minting your work as NFTs on the XRP Ledger by hand: you check the details and sign each one yourself, and nothing is minted automatically</li>
+                <li>Artwork pages that AI agents can read for free, so your work can be found</li>
+                <li>Licensing per use: a way for AI agents to pay for a licence to a work, or for its original file</li>
+                <li>Public copies of your work marked and signed, with a lookup that traces an image back to its source</li>
+            </ul>
+            <div class="join-purchase">
+            <p class="join-terms">One payment, no renewals. Everything in the list above is still being built: none of it is open yet, and no dates are set.{% if fire_opal_url %} Checkout is handled securely by GoDaddy and PayPal.{% endif %}</p>
+            {% if fire_opal_url %}
+            <a class="button" href="{{ fire_opal_url }}" rel="noopener noreferrer">Become a Fire Opal member</a>
+            {% else %}
+            <p class="join-unavailable">Membership opens soon.</p>
+            {% endif %}
+            </div>
+            </div>
+        </section>
+
+        {% if support_links %}
+        <section class="join-support" aria-labelledby="support-heading">
+            <h2 id="support-heading">Support the Collective</h2>
+            <ul class="join-support-links">
+                {% for link in support_links %}
+                <li><a class="button secondary" href="{{ link.url }}" rel="noopener noreferrer">{{ link.label }}</a></li>
+                {% endfor %}
+            </ul>
+        </section>
+        {% endif %}
+    </main>
+{% endblock %}

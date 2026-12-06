@@ -4,18 +4,22 @@ import io
 import json
 import os
 import re
+import threading
 import time
 from contextlib import suppress
+from html import unescape
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from xml.etree import ElementTree
 
+import jsonschema
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 import main as gallery_app
+from app import config, routes_admin
 from main import ALLOWED_IMAGE_EXTENSIONS, IMAGES_DIR, app
 
 
@@ -41,6 +45,19 @@ def authed_client(monkeypatch):
         yield c
 
 
+@pytest.fixture(autouse=True)
+def disable_ambient_openai_credentials(monkeypatch):
+    """Tests opt into stubbed AI explicitly; never use a developer's real key."""
+    monkeypatch.setattr(gallery_app.ai_metadata, "_get_openai_api_key", lambda: None)
+
+
+def _write_test_sidecar_atomically(path: Path, contents: str) -> None:
+    """Publish a watched test sidecar without exposing a truncated file."""
+    staged = path.with_name(f".{path.name}.tmp")
+    staged.write_text(contents)
+    os.replace(staged, path)
+
+
 def setup_function(function):
     """Create a dummy image file for testing."""
     if not IMAGES_DIR.exists():
@@ -52,8 +69,12 @@ def setup_function(function):
     # Create a dummy sidecar file
     dummy_sidecar_path = IMAGES_DIR / "test_image.json"
     if not dummy_sidecar_path.exists():
-        with open(dummy_sidecar_path, "w") as f:
-            f.write('{"title": "Test Image", "description": "A test image."}')
+        # TestClient startup runs the watcher in another thread. Publish the
+        # complete fixture atomically so it can never parse a truncated file.
+        _write_test_sidecar_atomically(
+            dummy_sidecar_path,
+            '{"title": "Test Image", "description": "A test image."}',
+        )
 
 
 def teardown_function(function):
@@ -88,8 +109,9 @@ def test_read_root(client: TestClient):
 
 
 def _approve_test_image():
-    (IMAGES_DIR / "test_image.json").write_text(
-        '{"title": "Test Image", "description": "A test image.", "status": "approved"}'
+    _write_test_sidecar_atomically(
+        IMAGES_DIR / "test_image.json",
+        '{"title": "Test Image", "description": "A test image.", "status": "approved"}',
     )
 
 
@@ -228,6 +250,39 @@ def test_sitemap_contains_only_approved_artworks(
     assert response.status_code == 200
     assert "/artwork/visible.jpg" in response.text
     assert "/artwork/hidden.jpg" not in response.text
+
+
+def test_sitemap_lists_one_image_per_approved_artwork(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "shown.jpg", status="approved")
+    _add_image(image_root, "a&b.jpg", status="approved")
+    _add_image(image_root, "waiting.jpg", status="pending")
+    _add_image(image_root, "tucked.jpg", status="hidden")
+
+    response = client.get("/sitemap.xml")
+    document = ElementTree.fromstring(response.content)
+    namespace = {
+        "sm": "http://www.sitemaps.org/schemas/sitemap/0.9",
+        "image": "http://www.google.com/schemas/sitemap-image/1.1",
+    }
+    images = {}
+    for node in document.findall("sm:url", namespace):
+        locations = [
+            loc.text for loc in node.findall("image:image/image:loc", namespace)
+        ]
+        if locations:
+            images[node.findtext("sm:loc", namespaces=namespace)] = locations
+
+    site = "https://artazzen.com"
+    assert set(images) == {f"{site}/artwork/shown.jpg", f"{site}/artwork/a%26b.jpg"}
+    for name in ("shown.jpg", "a&b.jpg"):
+        page = f"{site}/artwork/{quote(name, safe='')}"
+        assert images[page] == [f"{site}{gallery_app.media.public_url(name)}"]
+        assert "/images/v" in images[page][0]
+    assert "waiting.jpg" not in response.text
+    assert "tucked.jpg" not in response.text
 
 
 def test_canonical_tag_on_public_pages(client: TestClient):
@@ -733,6 +788,33 @@ def test_request_incomplete_response_returns_error(monkeypatch, tmp_path):
     assert result["title"] == ""
 
 
+def test_request_failed_response_stays_retryable(monkeypatch, tmp_path):
+    """A provider-side failed response keeps the normal retry budget."""
+    payload = {
+        "id": "resp_test",
+        "status": "failed",
+        "error": {"code": "server_error"},
+        "usage": {},
+        "output": [],
+    }
+    _patch_openai_transport(monkeypatch, payload)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    image_path = tmp_path / "x.jpg"
+    image_path.touch()
+
+    result = gallery_app._request_openai_metadata(image_path, {}, ["title"])
+    assert result["details"]["status"] == "error_response"
+
+    result["details"]["attempted_at"] = (
+        time.time() - gallery_app.config.AI_RETRY_DELAY_SECONDS - 1
+    )
+    assert gallery_app.ai_metadata._auto_retry_due(
+        image_path, {"title": "", "ai_details": result["details"]}
+    )
+
+
 def test_request_fenced_json_parses(monkeypatch, tmp_path):
     """A markdown-fenced JSON reply is unwrapped and parsed."""
     text = '```json\n{"title": "Neon Fern"}\n```'
@@ -798,25 +880,197 @@ def test_request_empty_content_no_crash(monkeypatch, tmp_path):
     assert result["title"] == ""
 
 
-def test_ai_config_raises_token_floor_for_gpt5(monkeypatch):
-    """Reasoning models get a higher max_output_tokens floor."""
+def test_ai_config_keeps_output_tokens_in_range(monkeypatch):
+    """max_output_tokens is held between 4,000 and 14,000 for every model."""
+    for stored, expected in [
+        (624, 4000),
+        (4000, 4000),
+        (9400, 9400),
+        (14000, 14000),
+        (50000, 14000),
+        ("not a number", 4000),
+        (None, 4000),
+        (float("inf"), 4000),
+    ]:
+        # Not only reasoning models: the range has no per-model exception.
+        for model in ("gpt-6-luna", "gpt-4o-mini", "some-unlisted-model"):
+            monkeypatch.setattr(
+                gallery_app.config,
+                "runtime_ai_config",
+                {"model": model, "max_output_tokens": stored},
+            )
+            assert gallery_app._get_ai_config()["max_output_tokens"] == expected
+
+
+def test_saved_and_env_token_limits_are_clamped_on_load(monkeypatch, tmp_path):
+    config = gallery_app.config
+    path = tmp_path / "ai.json"
+    monkeypatch.setattr(config, "CONFIG_PATH", path)
+    monkeypatch.setenv("OPENAI_IMAGE_METADATA_MAX_TOKENS", "600")
+    assert config._default_ai_config_from_env()["max_output_tokens"] == 4000
+
+    path.write_text(json.dumps({"max_output_tokens": 624}))
+    assert config._load_ai_config()["max_output_tokens"] == 4000
+    path.write_text(json.dumps({"max_output_tokens": 50000}))
+    assert config._load_ai_config()["max_output_tokens"] == 14000
+    # A saved value that is not a number falls back to the env default.
+    monkeypatch.setenv("OPENAI_IMAGE_METADATA_MAX_TOKENS", "9000")
+    path.write_text(json.dumps({"max_output_tokens": "junk"}))
+    assert config._load_ai_config()["max_output_tokens"] == 9000
+
+
+def test_admin_config_infinite_token_limit_keeps_saved_value(monkeypatch, tmp_path):
+    monkeypatch.setattr(gallery_app.config, "CONFIG_PATH", tmp_path / "ai.json")
     monkeypatch.setattr(
-        gallery_app.config,
-        "runtime_ai_config",
-        {"model": "gpt-5-mini", "max_output_tokens": 624},
+        gallery_app.config, "runtime_ai_config", {"max_output_tokens": 9400}
     )
-    cfg = gallery_app._get_ai_config()
-    assert cfg["max_output_tokens"] == 1200
+    monkeypatch.setenv("ADMIN_PASSWORD", "secret")
+    client = TestClient(gallery_app.app)
+    # json.loads reads 1e999 as infinity, which int() cannot convert.
+    response = client.post(
+        "/admin/config",
+        content='{"ai": {"max_output_tokens": 1e999}}',
+        headers={"Content-Type": "application/json"},
+        auth=("admin", "secret"),
+    )
+    assert response.status_code == 200
+    assert response.json()["ai"]["max_output_tokens"] == 9400
+
+
+def test_unusable_model_catalog_yields_empty_catalog(tmp_path):
+    """A broken catalog file must not stop the app from starting."""
+    config = gallery_app.config
+    assert config._load_model_catalog(tmp_path / "missing.json")["models"] == []
+    for text in (
+        "{not json",
+        "[]",
+        '{"models": [{"id": "x"}]}',
+        '{"models": [{"id": "x", "reasoning_efforts": null}]}',
+        '{"models": [{"id": "x", "reasoning_efforts": "low"}]}',
+        '{"models": [{"id": "x", "reasoning_efforts": [["low"]]}]}',
+        '{"models": [{"id": ["x"], "reasoning_efforts": ["low"]}]}',
+    ):
+        path = tmp_path / "models.json"
+        path.write_text(text)
+        assert config._load_model_catalog(path)["models"] == []
+
+    # The loader checks the whole schema, not only the fields the server reads:
+    # the form would print a missing price or description as it stands.
+    shipped = json.loads(config.MODEL_CATALOG_PATH.read_text(encoding="utf-8"))
+    path.write_text(json.dumps(shipped))
+    assert config._load_model_catalog(path) == shipped
+    for field in ("description", "input_price_per_mtok", "name"):
+        broken = json.loads(json.dumps(shipped))
+        del broken["models"][0][field]
+        path.write_text(json.dumps(broken))
+        assert config._load_model_catalog(path)["models"] == []
+    broken = json.loads(json.dumps(shipped))
+    del broken["as_of"]
+    path.write_text(json.dumps(broken))
+    assert config._load_model_catalog(path)["models"] == []
+    # The server and the form fall back to the default effort, so a model
+    # that does not accept it would turn every fallback into an HTTP 400.
+    broken = json.loads(json.dumps(shipped))
+    broken["models"][0]["reasoning_efforts"].remove(config.DEFAULT_REASONING_EFFORT)
+    path.write_text(json.dumps(broken))
+    assert config._load_model_catalog(path)["models"] == []
+    broken = json.loads(json.dumps(shipped))
+    broken["models"].append(json.loads(json.dumps(broken["models"][0])))
+    path.write_text(json.dumps(broken))
+    assert config._load_model_catalog(path)["models"] == []
+
+
+def test_admin_config_clamps_output_tokens(monkeypatch, tmp_path):
+    monkeypatch.setattr(gallery_app.config, "CONFIG_PATH", tmp_path / "ai.json")
+    monkeypatch.setattr(gallery_app.config, "runtime_ai_config", {})
+    monkeypatch.setenv("ADMIN_PASSWORD", "secret")
+    client = TestClient(gallery_app.app)
+    auth = ("admin", "secret")
+
+    def save(value):
+        response = client.post(
+            "/admin/config", json={"ai": {"max_output_tokens": value}}, auth=auth
+        )
+        return response.json()["ai"]["max_output_tokens"]
+
+    assert save(600) == 4000
+    assert save(9400) == 9400
+    assert save(99999) == 14000
+    # A value that is not a number leaves the saved limit alone.
+    assert save(9400) == 9400
+    assert save("lots") == 9400
+    assert json.loads((tmp_path / "ai.json").read_text())["max_output_tokens"] == 9400
+
+
+def test_model_catalog_matches_schema_and_app():
+    config = gallery_app.config
+    catalog = json.loads(config.MODEL_CATALOG_PATH.read_text())
+    schema = json.loads(
+        (config.MODEL_CATALOG_PATH.parent / "models.schema.json").read_text()
+    )
+    jsonschema.validate(catalog, schema)
+    # The file the app loaded is the shipped one, not the empty fallback.
+    assert config.MODEL_CATALOG == catalog
+    effort_enum = schema["properties"]["models"]["items"]["properties"][
+        "reasoning_efforts"
+    ]["items"]["enum"]
+    assert tuple(effort_enum) == config.REASONING_EFFORTS
+    # The schema names the fallback effort itself; keep it equal to the app's.
+    fallback = schema["properties"]["models"]["items"]["properties"][
+        "reasoning_efforts"
+    ]["contains"]["const"]
+    assert fallback == config.DEFAULT_REASONING_EFFORT
+
+    ids = [entry["id"] for entry in catalog["models"]]
+    assert len(ids) == len(set(ids))
+    assert config.OPENAI_DEFAULT_MODEL in ids
+    for entry in catalog["models"]:
+        assert set(entry["reasoning_efforts"]) <= set(config.REASONING_EFFORTS)
+        # The fallback effort must be one every listed model accepts.
+        assert config.DEFAULT_REASONING_EFFORT in entry["reasoning_efforts"]
+
+
+def test_admin_settings_list_models_with_prices(monkeypatch):
+    monkeypatch.setenv("ADMIN_PASSWORD", "secret")
+    client = TestClient(gallery_app.app)
+    page = client.get("/admin", auth=("admin", "secret")).text
+
+    config = gallery_app.config
+    catalog = config.MODEL_CATALOG
+    selected = []
+    for entry in catalog["models"]:
+        # Each model's own option carries that model's efforts and prices.
+        match = re.search(rf'<option value="{re.escape(entry["id"])}"[^>]*>', page)
+        assert match, entry["id"]
+        option = match.group(0)
+        assert f'data-efforts="{" ".join(entry["reasoning_efforts"])}"' in option
+        assert f'data-input-price="{entry["input_price_per_mtok"]}"' in option
+        assert f'data-output-price="{entry["output_price_per_mtok"]}"' in option
+        if re.search(r"\sselected>", option):
+            selected.append(entry["id"])
+        # The label is the display name, with the id the API takes beside it.
+        assert f'{option}{entry["name"]} ({entry["id"]})</option>' in page
+    assert selected == [config.OPENAI_DEFAULT_MODEL]
+    assert f'data-as-of="{catalog["as_of"]}"' in page
+    assert f'data-input-tokens="{catalog["estimated_input_tokens_per_image"]}"' in page
+    assert f'data-retries="{config.AI_MAX_RETRIES}"' in page
+    effort_block = page.split('id="ai-effort"', 1)[1].split("</select>", 1)[0]
+    for effort in config.REASONING_EFFORTS:
+        assert f'<option value="{effort}"' in effort_block
+    assert 'id="ai-tokens" min="4000" max="14000"' in page
+    # Both hint lines change as the admin edits, so they are live regions.
+    assert 'id="ai-model-info" class="form-hint" aria-live="polite"' in page
+    assert 'id="ai-cost-info" class="form-hint" aria-live="polite"' in page
 
 
 def test_gpt6_models_get_token_floor_and_no_temperature(monkeypatch, tmp_path):
-    """GPT-6 models are reasoning models: token floor, no temperature sent."""
+    """GPT-6 models are reasoning models: token minimum, no temperature sent."""
     monkeypatch.setattr(
         gallery_app.config,
         "runtime_ai_config",
         {"model": "gpt-6.1-sol", "max_output_tokens": 624},
     )
-    assert gallery_app._get_ai_config()["max_output_tokens"] == 1200
+    assert gallery_app._get_ai_config()["max_output_tokens"] == 4000
 
     _patch_openai_transport(monkeypatch, _output_text_payload('{"title": "T"}'))
     fake_client = gallery_app.ai_metadata.httpx.Client
@@ -838,9 +1092,24 @@ def test_gpt6_models_get_token_floor_and_no_temperature(monkeypatch, tmp_path):
 def test_reasoning_effort_falls_back_when_model_rejects_it(monkeypatch):
     for model, effort, expected in [
         ("gpt-6-luna", "none", "none"),
+        ("gpt-6-luna", "minimal", "low"),
+        ("gpt-6-astra", "minimal", "low"),
         ("gpt-6-astra", "none", "low"),
         ("gpt-6.1-sol", "minimal", "low"),
         ("gpt-6.1-sol", "high", "high"),
+        ("gpt-6.1-terra", "none", "none"),
+        ("gpt-6.1-terra", "minimal", "low"),
+        ("gpt-6.2-astra", "none", "low"),
+        ("gpt-6.2-astra", "minimal", "low"),
+        ("gpt-6.2-astra", "high", "high"),
+        ("gpt-6.2-sol", "none", "low"),
+        ("gpt-6.2-sol", "minimal", "low"),
+        ("gpt-6.2-sol", "medium", "medium"),
+        ("gpt-6.2-sol", "xhigh", "xhigh"),
+        ("gpt-6-luna", "xhigh", "xhigh"),
+        ("gpt-6-luna", "max", "max"),
+        ("gpt-6.2-astra", "max", "max"),
+        ("some-unlisted-model", "none", "none"),
         ("gpt-6-luna", "bogus", "low"),
     ]:
         monkeypatch.setattr(
@@ -936,6 +1205,711 @@ def test_prompt_includes_tags_instruction_when_tags_requested():
         ["title", "tags"],
     )
     assert "array of lowercase" in prompt
+
+
+# ---------------------------------------------------------------------------
+# Seeding an environment's images (scripts/seed_images.py, seed-env-images.sh)
+# ---------------------------------------------------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+# What push and link read, on a trusted machine. Never set on an environment.
+SEED_ENV = {
+    "SEED_S3_ENDPOINT": "https://s3.example",
+    "SEED_S3_BUCKET": "seed-bucket",
+    "SEED_S3_ACCESS_KEY_ID": "key",
+    "SEED_S3_SECRET_ACCESS_KEY": "secret",
+}
+# What an environment reads: a link that can only read the archive.
+SEED_LINK = "https://seed-bucket.s3.example/seed/images.tar?X-Amz-Signature=sig"
+ARCHIVE_ENV = {"SEED_ARCHIVE_URL": SEED_LINK}
+
+
+def _seed_module():
+    import sys
+    from importlib import util
+
+    spec = util.spec_from_file_location(
+        "seed_images", REPO_ROOT / "scripts" / "seed_images.py"
+    )
+    module = util.module_from_spec(spec)
+    # The dataclass decorator looks its module up by name while it runs.
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _seed_archive(path, files, members=()):
+    """Write a tar file holding ``files`` (name -> bytes) and raw ``members``."""
+    import io
+    import tarfile
+
+    with tarfile.open(path, "w") as archive:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+        for info in members:
+            archive.addfile(info)
+    return path
+
+
+def _pull_archive(seed, tmp_path, files, dest, members=()):
+    import tarfile
+
+    path = _seed_archive(tmp_path / "seed.tar", files, members)
+    with tarfile.open(path) as archive:
+        return seed.pull(archive, dest)
+
+
+class _FakeBucket:
+    """Stands in for the boto3 S3 client: just the calls push and link make."""
+
+    def __init__(self):
+        self.uploads = {}
+        self.presigned = []
+        self.heads = []
+
+    def upload_file(self, filename, bucket, key):
+        self.uploads[key] = Path(filename).read_bytes()
+
+    def head_object(self, Bucket, Key):
+        self.heads.append(Key)
+
+    def generate_presigned_url(self, operation, Params, ExpiresIn):
+        self.presigned.append((operation, Params["Bucket"], Params["Key"], ExpiresIn))
+        return SEED_LINK
+
+
+def test_seed_artwork_suffixes_match_the_app():
+    # The seeder cannot import the app, so its copy of the list is checked here.
+    assert _seed_module().ARTWORK_SUFFIXES == set(ALLOWED_IMAGE_EXTENSIONS)
+
+
+def test_seed_lockfiles_match_the_app():
+    # A lock file the seeder does not know about would be replaced under a
+    # running app, which then holds its lock on a file nobody else can find.
+    from app import curation, sidecars
+
+    app_lockfiles = {
+        lock._lockfile_getter().relative_to(config.IMAGES_DIR).as_posix()
+        for lock in (sidecars.sidecar_mutation_lock, curation._registry_lock)
+    }
+    assert {path.as_posix() for path in _seed_module().LOCKFILES} == app_lockfiles
+
+
+def test_seed_runtime_needs_no_bucket_credentials_or_client():
+    # An environment gets a read-only link. Nothing it runs may need the
+    # bucket's keys, and the S3 client is not an application dependency.
+    requirements = (REPO_ROOT / "requirements.txt").read_text().lower()
+    assert "boto3" not in requirements
+    assert "botocore" not in requirements
+    example = (REPO_ROOT / ".env.example").read_text()
+    assert "SEED_ARCHIVE_URL" in example
+    assert "SEED_S3_" not in example
+
+
+def test_seed_source_reads_the_seed_variables():
+    seed = _seed_module()
+    assert seed.seed_source({}) is None
+    source = seed.seed_source(SEED_ENV)
+    assert (source.bucket, source.region, source.key) == (
+        "seed-bucket",
+        "auto",
+        "seed/images.tar",
+    )
+    custom = seed.seed_source({**SEED_ENV, "SEED_S3_KEY": "/sets/orbs.tar"})
+    assert custom.key == "sets/orbs.tar"
+    partial = {**SEED_ENV, "SEED_S3_SECRET_ACCESS_KEY": ""}
+    with pytest.raises(ValueError, match="SEED_S3_SECRET_ACCESS_KEY"):
+        seed.seed_source(partial)
+
+
+def test_seed_pull_copies_new_files_and_keeps_existing_ones(tmp_path, monkeypatch):
+    import tarfile
+
+    seed = _seed_module()
+    dest = tmp_path / "images"
+    dest.mkdir()
+    (dest / "edited.jpg").write_bytes(b"artwork in the preview")
+    (dest / "edited.json").write_text("edited in the preview")
+    link = tarfile.TarInfo("passwd.json")
+    link.type = tarfile.SYMTYPE
+    link.linkname = "/etc/passwd"
+    folder = tarfile.TarInfo("folder")
+    folder.type = tarfile.DIRTYPE
+    unpacked = []
+    real_extract = seed._extract
+
+    def extract(archive, member, into):
+        unpacked.append(member.name)
+        real_extract(archive, member, into)
+
+    monkeypatch.setattr(seed, "_extract", extract)
+
+    copied, skipped = _pull_archive(
+        seed,
+        tmp_path,
+        {
+            "a.jpg": b"image-a",
+            "a.json": b"sidecar-a",
+            "edited.json": b"from the seed",
+            ".curation/collections.json": b"registry",
+            "lost+found/junk": b"junk",
+            "../escape.txt": b"escape",
+            "/absolute.txt": b"escape",
+            ".": b"",
+        },
+        dest,
+        members=(link, folder),
+    )
+
+    assert (copied, skipped) == (3, 1)
+    assert (dest / "a.jpg").read_bytes() == b"image-a"
+    assert (dest / ".curation" / "collections.json").read_bytes() == b"registry"
+    assert (dest / "edited.json").read_text() == "edited in the preview"
+    assert not (dest / "lost+found").exists()
+    assert not (tmp_path / "escape.txt").exists()
+    assert not (dest / "absolute.txt").exists()
+    assert not (dest / "passwd.json").exists()
+    assert not (dest / "folder").exists()
+    # Sidecars land before the images they describe, and no partial is left.
+    assert unpacked.index("a.json") < unpacked.index("a.jpg")
+    assert not [p for p in dest.rglob(".seed-*")]
+    assert (dest / "a.jpg").stat().st_mode & 0o777 == 0o644
+
+
+def test_seed_pull_rejects_a_destination_symlink_escape(tmp_path):
+    seed = _seed_module()
+    dest = tmp_path / "images"
+    outside = tmp_path / "outside"
+    dest.mkdir()
+    outside.mkdir()
+    (dest / "link").symlink_to(outside, target_is_directory=True)
+
+    files = {"link/escaped.txt": b"escape"}
+    assert _pull_archive(seed, tmp_path, files, dest) == (0, 0)
+    assert not (outside / "escaped.txt").exists()
+
+
+def test_seed_pull_skips_artwork_that_has_no_sidecar(tmp_path):
+    seed = _seed_module()
+    dest = tmp_path / "images"
+    dest.mkdir()
+    (dest / "described.json").write_text("sidecar already on the volume")
+
+    copied, skipped = _pull_archive(
+        seed,
+        tmp_path,
+        {
+            "orphan.jpg": b"no sidecar anywhere",
+            "described.png": b"its sidecar is on the volume",
+            "paired.JPEG": b"image",
+            "paired.json": b"sidecar",
+            # Derivatives and trashed files never have sidecars.
+            ".derived/paired.480.webp": b"derivative",
+            ".trash/old.jpg": b"trashed",
+        },
+        dest,
+    )
+
+    assert (copied, skipped) == (5, 0)
+    assert not (dest / "orphan.jpg").exists()
+    assert (dest / "described.png").exists()
+    assert (dest / "paired.JPEG").exists()
+    assert (dest / ".derived" / "paired.480.webp").exists()
+    assert (dest / ".trash" / "old.jpg").exists()
+
+
+def test_seed_pull_replaces_app_made_registries_on_a_volume_without_artwork(
+    tmp_path,
+):
+    seed = _seed_module()
+    dest = tmp_path / "images"
+    # What the app leaves behind when it first starts on an empty volume.
+    (dest / ".curation").mkdir(parents=True)
+    (dest / ".curation" / "collections.json").write_text('{"collections": []}')
+    (dest / "a.json").write_text("sidecar-a")
+    (dest / "lost+found").mkdir()
+    assert not seed.holds_artwork(dest)
+    assert not seed.holds_artwork(tmp_path / "missing")
+    files = {
+        ".curation/collections.json": b"seeded registry",
+        "a.json": b"sidecar-a",
+        "a.jpg": b"image-a",
+    }
+
+    assert _pull_archive(seed, tmp_path, files, dest) == (2, 1)
+    assert (dest / ".curation" / "collections.json").read_text() == "seeded registry"
+    assert (dest / "a.json").read_text() == "sidecar-a"
+    assert seed.holds_artwork(dest)
+
+    # From now on the volume's own files win, registries included.
+    (dest / ".curation" / "collections.json").write_text("curated in the preview")
+    assert _pull_archive(seed, tmp_path, files, dest) == (0, 3)
+    assert (
+        dest / ".curation" / "collections.json"
+    ).read_text() == "curated in the preview"
+
+
+def test_seed_pull_on_a_running_app_keeps_what_appears_during_the_copy(
+    tmp_path, monkeypatch
+):
+    seed = _seed_module()
+    dest = tmp_path / "images"
+    (dest / ".curation").mkdir(parents=True)
+    (dest / ".curation" / "collections.json").write_text('{"collections": []}')
+    (dest / ".curation" / ".lock").write_text("held by the app")
+    (dest / ".curation" / ".sidecars.lock").write_text("held by the app")
+    real_extract = seed._extract
+
+    def extract(archive, member, into):
+        real_extract(archive, member, into)
+        if member.name.endswith("collections.json"):
+            # A curation edit lands after the unpacking starts. It must win.
+            (dest / ".curation" / "collections.json").write_text(
+                '{"collections": [{"id": "live-edit"}]}'
+            )
+        if member.name == "a.json":
+            # The admin uploads files while the seed is still copying.
+            (dest / "b.jpg").write_bytes(b"uploaded")
+        if member.name == "c.jpg":
+            (dest / "c.jpg").write_bytes(b"uploaded while unpacking")
+
+    monkeypatch.setattr(seed, "_extract", extract)
+
+    files = {
+        ".curation/collections.json": b"seeded registry",
+        ".curation/.lock": b"",
+        ".curation/.sidecars.lock": b"",
+        "a.json": b"sidecar-a",
+        "b.json": b"sidecar-b",
+        "b.jpg": b"seed-b",
+        "c.json": b"sidecar-c",
+        "c.jpg": b"seed-c",
+    }
+    assert _pull_archive(seed, tmp_path, files, dest) == (3, 3)
+    assert json.loads((dest / ".curation" / "collections.json").read_text()) == {
+        "collections": [{"id": "live-edit"}]
+    }
+    for lockfile in (".lock", ".sidecars.lock"):
+        assert (dest / ".curation" / lockfile).read_text() == "held by the app"
+    assert (dest / "b.jpg").read_bytes() == b"uploaded"
+    assert (dest / "c.jpg").read_bytes() == b"uploaded while unpacking"
+    assert not list(dest.rglob(".seed-*"))
+
+
+def test_seed_pull_is_skipped_when_unconfigured_or_in_production(tmp_path):
+    seed = _seed_module()
+
+    def no_fetch(url, into):
+        raise AssertionError("nothing must be downloaded")
+
+    assert "SEED_ARCHIVE_URL is not set" in seed.run_pull({}, fetch=no_fetch)
+    # The bucket's own keys are not a seed source for an environment.
+    assert "is not set" in seed.run_pull(SEED_ENV, fetch=no_fetch)
+    for production in (
+        {"RAILWAY_ENVIRONMENT_NAME": "production"},
+        {"RAILWAY_ENVIRONMENT_NAME": "Prod"},
+        {"RAILWAY_ENVIRONMENT_ID": seed.PRODUCTION_ENVIRONMENT_ID},
+    ):
+        message = seed.run_pull(
+            {**ARCHIVE_ENV, **production}, dest=tmp_path, fetch=no_fetch
+        )
+        assert "production" in message
+    assert seed.production_reason({"RAILWAY_ENVIRONMENT_NAME": "Proj-pr-247"}) is None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_seed_pull_reports_what_it_copied(tmp_path, caplog):
+    import shutil
+
+    seed = _seed_module()
+    stored = _seed_archive(tmp_path / "stored.tar", {"a.json": b"{}", "a.jpg": b"a"})
+    fetched = []
+
+    def fetch(url, into):
+        fetched.append(url)
+        shutil.copy(stored, into)
+
+    dest = tmp_path / "images"
+    message = seed.run_pull(ARCHIVE_ENV, dest=dest, fetch=fetch)
+    assert "2 files copied, 0 already there" in message
+    assert fetched == [SEED_LINK]
+    assert SEED_LINK not in message
+    assert "0 files copied, 2 already there" in seed.run_pull(
+        ARCHIVE_ENV, dest=dest, fetch=fetch
+    )
+
+    _seed_archive(stored, {})
+    assert "found nothing" in seed.run_pull(ARCHIVE_ENV, dest=dest, fetch=fetch)
+
+    # Bucket keys found on a Railway environment are called out, not used.
+    preview = {**ARCHIVE_ENV, **SEED_ENV, "RAILWAY_ENVIRONMENT_NAME": "Proj-pr-9"}
+    with caplog.at_level("WARNING", logger="seed_images"):
+        seed.run_pull(preview, dest=dest, fetch=fetch)
+    assert "remove them here" in caplog.text
+
+    # Any bucket setting is a policy violation in a Railway environment, not
+    # only the secret key.
+    for name in (*seed.REQUIRED_VARS, "SEED_S3_REGION", "SEED_S3_KEY"):
+        caplog.clear()
+        preview = {
+            **ARCHIVE_ENV,
+            "RAILWAY_ENVIRONMENT_NAME": "Proj-pr-9",
+            name: "unexpected",
+        }
+        with caplog.at_level("WARNING", logger="seed_images"):
+            seed.run_pull(preview, dest=dest, fetch=fetch)
+        assert "remove them here" in caplog.text, name
+
+
+def test_seed_fetch_accepts_only_https_links(tmp_path):
+    seed = _seed_module()
+
+    def no_opener(url, timeout):
+        raise AssertionError("nothing must be requested")
+
+    for bad in ("http://s3.example/seed.tar", "file:///etc/passwd", "https://", "x"):
+        with pytest.raises(ValueError, match="must be an https link"):
+            seed.fetch_archive(bad, tmp_path / "seed.tar", opener=no_opener)
+    assert not (tmp_path / "seed.tar").exists()
+
+
+def test_seed_fetch_downloads_and_never_repeats_the_link_in_errors(tmp_path):
+    import io
+    from urllib.error import HTTPError, URLError
+
+    seed = _seed_module()
+    into = tmp_path / "seed.tar"
+
+    seed.fetch_archive(
+        SEED_LINK, into, opener=lambda url, timeout: io.BytesIO(b"archive bytes")
+    )
+    assert into.read_bytes() == b"archive bytes"
+
+    def expired(url, timeout):
+        raise HTTPError(url, 403, "Forbidden", {}, None)
+
+    def unreachable(url, timeout):
+        raise URLError(f"cannot reach {url}")
+
+    def slow(url, timeout):
+        return io.BytesIO(b"never finishes in time")
+
+    cases = (
+        (expired, {}, "HTTP 403"),
+        (unreachable, {}, "download failed"),
+        (slow, {"deadline_seconds": -1}, "did not finish"),
+    )
+    for opener, options, expected in cases:
+        with pytest.raises(RuntimeError, match=expected) as raised:
+            seed.fetch_archive(SEED_LINK, into, opener=opener, **options)
+        message = str(raised.value)
+        assert "X-Amz-Signature" not in message
+        assert SEED_LINK not in message
+        assert raised.value.__cause__ is None
+    # An expired link says how to renew it.
+    with pytest.raises(RuntimeError, match="seed_images.py link"):
+        seed.fetch_archive(SEED_LINK, into, opener=expired)
+
+
+def test_seed_fetch_caps_each_socket_read_to_the_total_deadline(tmp_path, monkeypatch):
+    seed = _seed_module()
+    now = iter((10.0, 10.0, 11.0, 12.0, 13.0, 14.5, 15.1))
+    monkeypatch.setattr(seed.time, "monotonic", lambda: next(now))
+
+    class Socket:
+        def __init__(self):
+            self.timeouts = []
+
+        def settimeout(self, value):
+            self.timeouts.append(value)
+
+    class Raw:
+        def __init__(self, sock):
+            self._sock = sock
+
+    class FP:
+        def __init__(self, sock):
+            self.raw = Raw(sock)
+
+    class Response:
+        def __init__(self):
+            self.socket = Socket()
+            self.fp = FP(self.socket)
+            self.reads = iter((b"a", b"b", b"c"))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read1(self, _size):
+            return next(self.reads)
+
+        def read(self, _size):
+            raise AssertionError("the bounded path must use read1")
+
+    response = Response()
+    with pytest.raises(RuntimeError, match="did not finish"):
+        seed.fetch_archive(
+            SEED_LINK,
+            tmp_path / "seed.tar",
+            opener=lambda _url, timeout: response,
+            deadline_seconds=5,
+        )
+
+    assert response.socket.timeouts == [5.0, 3.0, 0.5]
+
+
+def test_seed_archive_holds_the_folder_without_locks_links_or_owner(tmp_path):
+    import tarfile
+
+    seed = _seed_module()
+    source = tmp_path / "set"
+    (source / ".curation").mkdir(parents=True)
+    (source / "lost+found").mkdir()
+    (source / "a.jpg").write_bytes(b"image-a")
+    (source / "a.json").write_bytes(b"sidecar-a")
+    (source / ".curation" / "series.json").write_bytes(b"series")
+    (source / ".curation" / ".lock").write_bytes(b"")
+    (source / ".curation" / ".sidecars.lock").write_bytes(b"")
+    (source / "lost+found" / "junk").write_bytes(b"junk")
+    outside = tmp_path / "secret.txt"
+    outside.write_bytes(b"not seed data")
+    (source / "external.txt").symlink_to(outside)
+
+    packed = tmp_path / "seed.tar"
+    assert seed.build_archive(source, packed) == 3
+    with tarfile.open(packed) as archive:
+        members = archive.getmembers()
+    assert {member.name for member in members} == {
+        "a.jpg",
+        "a.json",
+        ".curation/series.json",
+    }
+    # Nothing about the machine or the person who packed it.
+    assert {(m.uid, m.gid, m.uname, m.gname) for m in members} == {(0, 0, "", "")}
+
+    # What push uploads is that archive, and pull restores the folder from it.
+    bucket = _FakeBucket()
+    assert seed.push(bucket, "seed-bucket", "seed/images.tar", source) == 3
+    assert list(bucket.uploads) == ["seed/images.tar"]
+    stored = tmp_path / "stored.tar"
+    stored.write_bytes(bucket.uploads["seed/images.tar"])
+    dest = tmp_path / "images"
+    with tarfile.open(stored) as archive:
+        assert seed.pull(archive, dest) == (3, 0)
+    assert (dest / "a.jpg").read_bytes() == b"image-a"
+    assert (dest / ".curation" / "series.json").read_bytes() == b"series"
+
+
+def test_seed_push_and_link_print_a_read_only_link(tmp_path, monkeypatch, capsys):
+    seed = _seed_module()
+    source = tmp_path / "set"
+    source.mkdir()
+    (source / "a.jpg").write_bytes(b"image-a")
+    (source / "a.json").write_bytes(b"sidecar-a")
+    bucket = _FakeBucket()
+    monkeypatch.setattr(seed, "make_client", lambda source: bucket)
+    for name in ("SEED_S3_REGION", "SEED_S3_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+    # A dry run needs no credentials and contacts nothing.
+    for name in SEED_ENV:
+        monkeypatch.delenv(name, raising=False)
+    assert seed.main(["push", str(source), "--dry-run"]) == 0
+    assert "would pack a.jpg" in capsys.readouterr().out
+    assert seed.main(["push", str(source)]) == 1
+    assert "No SEED_S3_* variables" in capsys.readouterr().err
+    assert bucket.uploads == {}
+
+    for name, value in SEED_ENV.items():
+        monkeypatch.setenv(name, value)
+    # A link that cannot be made must not leave a new archive behind.
+    assert seed.main(["push", str(source), "--days", "91"]) == 1
+    assert "between 1 and 90" in capsys.readouterr().err
+    assert bucket.uploads == {}
+
+    assert seed.main(["push", str(source), "--days", "30"]) == 0
+    printed = capsys.readouterr()
+    # The link alone on stdout, so it can be piped; the rest on stderr.
+    assert printed.out == SEED_LINK + "\n"
+    assert "SEED_ARCHIVE_URL" in printed.err
+    assert list(bucket.uploads) == ["seed/images.tar"]
+    assert bucket.presigned[-1] == (
+        "get_object",
+        "seed-bucket",
+        "seed/images.tar",
+        30 * 24 * 60 * 60,
+    )
+
+    assert seed.main(["link"]) == 0
+    assert capsys.readouterr().out == SEED_LINK + "\n"
+    assert bucket.heads == ["seed/images.tar"]
+    assert bucket.presigned[-1][3] == 90 * 24 * 60 * 60
+    assert list(bucket.uploads) == ["seed/images.tar"]
+
+
+def test_seed_start_runs_the_procfile_command_even_when_seeding_fails(monkeypatch):
+    seed = _seed_module()
+    procfile = (REPO_ROOT / "Procfile").read_text()
+    web_command = seed.procfile_web_command()
+    assert web_command.startswith("uvicorn main:app")
+    assert f"web: {web_command}" in procfile
+
+    launched = []
+    monkeypatch.setattr(seed.os, "execvp", lambda file, args: launched.append(args))
+    preview = {"RAILWAY_ENVIRONMENT_NAME": "ArtazzenDotCom-pr-252"}
+    # A link that is not https makes the pull raise; the app must still start.
+    seed.start({**preview, "SEED_ARCHIVE_URL": "http://s3.example/seed.tar"})
+    seed.start(preview)
+    seed.start({})
+    assert launched == [["sh", "-c", f"exec {web_command}"]] * 3
+
+
+def test_seed_start_pulls_only_in_pull_request_environments(monkeypatch):
+    seed = _seed_module()
+    monkeypatch.setattr(seed.os, "execvp", lambda file, args: None)
+    pulled = []
+    monkeypatch.setattr(
+        seed,
+        "run_pull",
+        lambda environ: pulled.append(environ["RAILWAY_ENVIRONMENT_NAME"]) or "ok",
+    )
+    for name in ("staging-dev", "production", "pr-preview", "my-pr-12-copy", ""):
+        seed.start({**ARCHIVE_ENV, "RAILWAY_ENVIRONMENT_NAME": name})
+    assert pulled == []
+    seed.start({**ARCHIVE_ENV, "RAILWAY_ENVIRONMENT_NAME": "ArtazzenDotCom-pr-252"})
+    assert pulled == ["ArtazzenDotCom-pr-252"]
+
+
+def test_only_pr_environments_use_the_seeding_start_command():
+    railway = json.loads((REPO_ROOT / "railway.json").read_text())
+    assert railway["environments"] == {
+        "pr": {"deploy": {"startCommand": "python scripts/seed_images.py start"}}
+    }
+    # No base start command: staging and production keep the Procfile.
+    assert "deploy" not in railway
+
+
+def _run_seed_script(tmp_path, *args, env=None):
+    """Run seed-env-images.sh with a fake `railway` that records its arguments."""
+    import subprocess
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    calls = tmp_path / "railway-calls.txt"
+    fake = bin_dir / "railway"
+    fake.write_text(f'#!/bin/sh\ncat >/dev/null\necho "$@" >> "{calls}"\necho 26\n')
+    fake.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(REPO_ROOT / "scripts" / "seed-env-images.sh"), *args],
+        capture_output=True,
+        check=False,
+        text=True,
+        cwd=tmp_path,
+        env={"PATH": f"{bin_dir}:{os.environ['PATH']}", **(env or {})},
+        timeout=30,
+    )
+    recorded = calls.read_text().splitlines() if calls.exists() else []
+    return result, recorded
+
+
+def test_seed_script_help_and_usage_errors(tmp_path):
+    for flag in ("-h", "--help"):
+        result, calls = _run_seed_script(tmp_path, flag)
+        assert result.returncode == 0
+        assert result.stdout.startswith("Usage:")
+        assert "--from-archive" in result.stdout
+        assert calls == []
+    for bad in (
+        [],
+        ["--nope", "pr-1"],
+        ["pr-1", "a", "b"],
+        ["--project"],
+        ["--from-archive", "pr-1", "a"],
+    ):
+        result, calls = _run_seed_script(tmp_path, *bad)
+        assert result.returncode == 2
+        assert calls == []
+
+
+def test_seed_script_rejects_values_railway_would_replace_with_a_default(tmp_path):
+    # An empty project, service or environment makes railway choose one itself.
+    for bad in (
+        [""],
+        ["--from-archive", ""],
+        [" production"],
+        ["pr-9 "],
+        ["--", "-x"],
+        ["--project=", "pr-9"],
+        ["--service", "", "pr-9"],
+        ["--project", "--from-archive", "pr-9"],
+        ["--from-archive", "--remote-dir", "--project", "pr-9"],
+    ):
+        result, calls = _run_seed_script(tmp_path, *bad)
+        assert result.returncode == 2, bad
+        assert calls == [], bad
+
+
+def test_seed_script_checks_project_and_service_from_the_environment(tmp_path):
+    # RAILWAY_PROJECT and RAILWAY_SERVICE reach railway like the options do.
+    for env in (
+        {"RAILWAY_PROJECT": "--other-project"},
+        {"RAILWAY_SERVICE": "-x"},
+        {"RAILWAY_SERVICE": " padded"},
+    ):
+        result, calls = _run_seed_script(tmp_path, "pr-9", env=env)
+        assert result.returncode == 2, env
+        assert calls == [], env
+    # An empty variable means "not set": the default is used.
+    result, calls = _run_seed_script(
+        tmp_path, "--from-archive", "pr-9", env={"RAILWAY_PROJECT": ""}
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--project=182bb54e-88dc-4026-97ed-cffc1d3c1f33" in calls[0]
+
+
+def test_seed_script_refuses_production(tmp_path):
+    for name in ("production", "Prod", "54b8b12f-df88-47f7-aef4-3cd356770e1a"):
+        for mode in ([], ["--from-archive"]):
+            result, calls = _run_seed_script(tmp_path, *mode, name)
+            assert result.returncode == 1
+            assert "Refusing" in result.stderr
+            assert calls == []
+
+
+def test_seed_script_options_win_over_environment_variables(tmp_path):
+    source = tmp_path / "set"
+    source.mkdir()
+    (source / "a.jpg").write_bytes(b"a")
+    result, calls = _run_seed_script(
+        tmp_path,
+        "--project=flag-project",
+        "--remote-dir",
+        "/data/flag",
+        "pr-9",
+        str(source),
+        env={"RAILWAY_PROJECT": "env-project", "RAILWAY_SERVICE": "env-service"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Sending 1 files" in result.stdout
+    assert len(calls) == 2
+    for call in calls:
+        assert "--project=flag-project" in call
+        assert "--service=env-service" in call
+        assert "--environment=pr-9" in call
+        assert "/data/flag" in call
+
+
+def test_seed_script_from_archive_runs_the_pull_in_the_environment(tmp_path):
+    result, calls = _run_seed_script(tmp_path, "--from-archive", "pr-9")
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 1
+    assert "--environment=pr-9" in calls[0]
+    assert calls[0].endswith("python scripts/seed_images.py pull --dest '/data/images'")
 
 
 # ---------------------------------------------------------------------------
@@ -1262,6 +2236,53 @@ def test_collection_page_series_order_anchor_and_dedup(client, tmp_path, monkeyp
     # c is standalone and renders in the grid; hidden is excluded.
     assert "/artwork/c.jpg" in html
     assert "hidden.jpg" not in html
+
+
+def _add_captioned_and_bare(image_root, **fields):
+    """One artwork with a caption and a description, one with a description only."""
+    _add_image(
+        image_root,
+        "captioned.jpg",
+        title="Captioned",
+        caption="Petals in low light",
+        description="A long description of the captioned work.",
+        **fields,
+    )
+    _add_image(
+        image_root,
+        "bare.jpg",
+        title="Bare",
+        description="A long description of the bare work.",
+        **fields,
+    )
+
+
+def _assert_grid_text_is_caption(html):
+    assert '<p class="artwork-caption">Petals in low light</p>' in html
+    assert "A long description of the captioned work." not in html
+    # No caption: the title stands alone, the description does not fill in.
+    assert "A long description of the bare work." not in html
+    assert html.count('class="artwork-caption"') == 1
+    assert "artwork-description" not in html
+
+
+def test_gallery_grid_shows_caption_not_description(client, tmp_path, monkeypatch):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_captioned_and_bare(image_root)
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "/artwork/bare.jpg" in response.text
+    _assert_grid_text_is_caption(response.text)
+
+
+def test_collection_grid_shows_caption_not_description(client, tmp_path, monkeypatch):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    gallery_app.curation.upsert_collection({"id": "flora", "title": "Flora"})
+    _add_captioned_and_bare(image_root, collections=["flora"])
+    response = client.get("/collections/flora")
+    assert response.status_code == 200
+    assert "/artwork/bare.jpg" in response.text
+    _assert_grid_text_is_caption(response.text)
 
 
 def test_collection_image_state_markup_and_series_css(client, tmp_path, monkeypatch):
@@ -2063,7 +3084,7 @@ def test_regenerate_resets_watcher_budget_with_relative_images_dir(
     assert retry_key not in gallery_app.ai_metadata._auto_retries
 
 
-def test_regenerate_with_fields_blanks_only_targeted(monkeypatch, tmp_path):
+def test_regenerate_with_fields_preserves_omitted_target(monkeypatch, tmp_path):
     image_root = tmp_path / "images"
     image_root.mkdir()
     img = image_root / "field_test.jpg"
@@ -2090,6 +3111,7 @@ def test_regenerate_with_fields_blanks_only_targeted(monkeypatch, tmp_path):
         "_populate_missing_metadata",
         lambda path, meta, only_fields=None, persist=True: {
             **meta,
+            "caption": "AI caption",
             "ai_details": {"status": "success"},
         },
     )
@@ -2113,8 +3135,51 @@ def test_regenerate_with_fields_blanks_only_targeted(monkeypatch, tmp_path):
     meta = payload["updated"][0]["metadata"]
     assert meta["title"] == "Keep"
     assert meta["description"] == "Keep"
-    assert meta["caption"] == ""
+    assert meta["caption"] == "AI caption"
     assert meta["tags"] == ["keep"]
+
+
+def test_forced_regenerate_reports_success_without_requested_fields_as_error(
+    monkeypatch, tmp_path
+):
+    """A successful response that generated nothing must not report an update."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    sidecar = _write_regen_sidecar(image_root)
+    before = sidecar.read_bytes()
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_populate_missing_metadata",
+        lambda path, meta, only_fields=None, persist=True: {
+            **meta,
+            "ai_details": {"status": "success"},
+        },
+    )
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+
+    response = asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request(
+                {
+                    "images": ["regen_test.jpg"],
+                    "fields": ["title"],
+                    "force": True,
+                }
+            ),
+            _=None,
+        )
+    )
+    payload = json.loads(response.body)
+
+    assert payload["updated"] == []
+    assert payload["errors"] == [
+        {
+            "name": "regen_test.jpg",
+            "error": "AI returned none of the requested fields; sidecar left unchanged",
+        }
+    ]
+    assert sidecar.read_bytes() == before
 
 
 # ---------------------------------------------------------------------------
@@ -3151,15 +4216,76 @@ def test_derivatives_never_upscale(tmp_path, monkeypatch):
 
     assert media.ensure_derivatives(image_root / "small.png") is True
     assert _derived_size("small.png", 480) == (300, 200)
-    assert not media.derivative_path("small.png", 1600).exists()
+    assert _derived_size("small.png", 1600) == (300, 200)
+    assert not media.derivative_path("small.png", 2560).exists()
 
     media.ensure_derivatives(image_root / "mid.jpg")
     assert _derived_size("mid.jpg", 480) == (480, 240)
-    assert not media.derivative_path("mid.jpg", 1600).exists()
-    # No 1600 derivative: the detail page falls back to the original.
-    assert media.derivative_url("mid.jpg", 1600) == media.public_url("mid.jpg")
+    # Narrower than the display size: a WebP at the source's own width.
+    assert _derived_size("mid.jpg", 1600) == (1000, 500)
+    assert ".1600.webp" in media.derivative_url("mid.jpg", 1600)
+    assert not media.derivative_path("mid.jpg", 2560).exists()
     # Already built and fresh: nothing to do.
     assert media.ensure_derivatives(image_root / "mid.jpg") is False
+
+
+def test_large_derivative_only_for_sources_wider_than_display(tmp_path, monkeypatch):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(image_root, "huge.jpg", size=(6000, 3000))
+    _add_real_image(image_root, "wide.jpg", size=(2000, 1000))
+    _add_real_image(image_root, "exact.jpg", size=(1600, 800))
+    for name in ("huge.jpg", "wide.jpg", "exact.jpg"):
+        media.ensure_derivatives(image_root / name)
+
+    assert _derived_size("huge.jpg", 2560) == (2560, 1280)
+    assert _derived_size("huge.jpg", 1600) == (1600, 800)
+    assert _derived_size("wide.jpg", 2560) == (2000, 1000)
+    assert _derived_size("exact.jpg", 1600) == (1600, 800)
+    assert not media.derivative_path("exact.jpg", 2560).exists()
+    assert media.ensure_derivatives(image_root / "exact.jpg") is False
+
+
+def test_derivatives_backfilled_for_images_built_before_new_sizes(
+    tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(image_root, "wide.jpg", size=(3000, 1500))
+    _add_real_image(image_root, "mid.jpg", size=(1000, 500))
+    for name in ("wide.jpg", "mid.jpg"):
+        media.ensure_derivatives(image_root / name)
+    # As left by the previous release: no large size, and no display size for
+    # a source narrower than it.
+    media.derivative_path("wide.jpg", 2560).unlink()
+    media.derivative_path("mid.jpg", 1600).unlink()
+    media._no_large_derivative.clear()
+
+    assert media.ensure_derivatives(image_root / "wide.jpg") is True
+    assert _derived_size("wide.jpg", 2560) == (2560, 1280)
+    assert media.ensure_derivatives(image_root / "mid.jpg") is True
+    assert _derived_size("mid.jpg", 1600) == (1000, 500)
+
+    # After a restart a narrow source is checked once, not rebuilt.
+    media._no_large_derivative.clear()
+    before = media.derivative_path("mid.jpg", 480).stat().st_mtime_ns
+    assert media.ensure_derivatives(image_root / "mid.jpg") is False
+    assert media.derivative_path("mid.jpg", 480).stat().st_mtime_ns == before
+
+
+def test_large_derivative_is_served_and_removed(client, tmp_path, monkeypatch):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(image_root, "a.jpg", size=(3000, 1500))
+    media.ensure_derivatives(image_root / "a.jpg")
+
+    url = media.derivative_url("a.jpg", 2560)
+    assert ".2560.webp" in url
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/webp"
+
+    media.remove_derivatives("a.jpg")
+    assert not any(
+        media.derivative_path("a.jpg", w).exists() for w in (480, 1600, 2560)
+    )
 
 
 def test_watcher_backfills_derivatives_with_per_scan_cap(tmp_path, monkeypatch):
@@ -3197,7 +4323,9 @@ def test_derivative_regenerated_when_source_replaced(tmp_path, monkeypatch):
     assert media.derivative_url("a.jpg", 480) == media.public_url("a.jpg")
     assert media.ensure_derivatives(source) is True
     assert _derived_size("a.jpg", 480) == (480, 480)
-    assert not media.derivative_path("a.jpg", 1600).exists()
+    assert _derived_size("a.jpg", 1600) == (1000, 1000)
+    # The replacement is too narrow for the large size the old source had.
+    assert not media.derivative_path("a.jpg", 2560).exists()
     assert media.derivative_url("a.jpg", 480) != old_url
 
 
@@ -3214,6 +4342,7 @@ def test_soft_delete_removes_derivatives_and_purges(
     assert response.status_code == 200
     assert not media.derivative_path("a.jpg", 480).exists()
     assert not media.derivative_path("a.jpg", 1600).exists()
+    assert not media.derivative_path("a.jpg", 2560).exists()
     assert (image_root / ".trash" / "a.jpg").is_file()
     assert len(calls) == 1
     assert calls[0][1]["json"] == {"tags": [media.cache_tag("a.jpg")]}
@@ -3372,10 +4501,67 @@ def test_grids_use_thumbnails_and_detail_uses_display(client, tmp_path, monkeypa
     original = media.public_url("a.jpg")
     assert f'<img src="{media.derivative_url("a.jpg", 1600)}"' in detail
     assert ".1600.webp" in media.derivative_url("a.jpg", 1600)
+    srcset = (
+        f'{media.derivative_url("a.jpg", 1600)} 1600w, '
+        f'{media.derivative_url("a.jpg", 2560)} 2000w'
+    )
+    assert media.derivative_srcset("a.jpg") == srcset
+    # Inline image and the enlarged view both offer the derivatives; the
+    # original is only linked, never listed as a candidate.
+    assert f'srcset="{srcset}" sizes="(max-width: 900px)' in detail
+    assert f'data-srcset="{srcset}"' in detail
+    assert original not in srcset
     assert f'<a href="{original}"' in detail
     assert f'<meta property="og:image" content="https://artazzen.com{original}">' in (
         detail
     )
+
+
+def test_artwork_zoom_restores_responsive_image(client, tmp_path, monkeypatch):
+    from shutil import which
+
+    from playwright.sync_api import expect, sync_playwright
+
+    chrome = which("google-chrome") or which("chromium")
+    if not chrome:
+        pytest.skip("Requires Chrome or Chromium")
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(image_root, "zoom.jpg", size=(3200, 1800))
+    media.ensure_derivatives(image_root / "zoom.jpg")
+    origin = "http://testserver"
+
+    def serve(route):
+        if not route.request.url.startswith(origin + "/"):
+            return route.abort()
+        response = client.get(route.request.url)
+        route.fulfill(
+            status=response.status_code,
+            content_type=response.headers["content-type"],
+            body=response.content,
+        )
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=chrome)
+        page = browser.new_page(viewport={"width": 1800, "height": 960})
+        page.route("**/*", serve)
+        page.goto(origin + "/artwork/zoom.jpg")
+        link = page.locator("#artwork-zoom-link")
+        image = page.locator("dialog img")
+        toggle = page.locator("[data-zoom-toggle]")
+        fitted = origin + media.derivative_url("zoom.jpg", 2560)
+        original = origin + media.public_url("zoom.jpg")
+        link.click()
+        expect(image).to_have_js_property("currentSrc", fitted)
+        toggle.click()
+        expect(image).to_have_js_property("currentSrc", original)
+        toggle.click()
+        expect(image).to_have_js_property("currentSrc", fitted)
+        toggle.click()
+        expect(image).to_have_js_property("currentSrc", original)
+        page.keyboard.press("Escape")
+        link.click()
+        expect(image).to_have_js_property("currentSrc", fitted)
+        browser.close()
 
 
 def test_unapproved_collection_cover_falls_back_to_member(tmp_path, monkeypatch):
@@ -3417,7 +4603,8 @@ def test_forced_reimport_with_same_mtime_rebuilds_derivatives(
     )
     assert second.json()["copied"] == ["art.jpg"]
     assert _derived_size("art.jpg", 480) == (480, 480)
-    assert not media.derivative_path("art.jpg", 1600).exists()
+    assert _derived_size("art.jpg", 1600) == (1000, 1000)
+    assert not media.derivative_path("art.jpg", 2560).exists()
 
     # Same size and same mtime, different bytes: the immutable URL of the
     # original must still change.
@@ -3443,7 +4630,13 @@ def test_derivatives_apply_exif_orientation(tmp_path, monkeypatch):
 
     media.ensure_derivatives(image_root / "rot.jpg")
     assert _derived_size("rot.jpg", 480) == (480, 960)
-    assert not media.derivative_path("rot.jpg", 1600).exists()
+    # 1000 px wide once rotated: display at its own width, no large size.
+    assert _derived_size("rot.jpg", 1600) == (1000, 2000)
+    assert not media.derivative_path("rot.jpg", 2560).exists()
+
+    _add_real_image(image_root, "tall.jpg", size=(1000, 2000), orientation=6)
+    media.ensure_derivatives(image_root / "tall.jpg")
+    assert _derived_size("tall.jpg", 2560) == (2000, 1000)
 
 
 def test_urls_percent_encode_filenames(client, tmp_path, monkeypatch):
@@ -3471,3 +4664,1213 @@ def test_artwork_page_requires_approval(client, tmp_path, monkeypatch, image_sta
     response = client.get("/artwork/a.jpg")
     assert response.status_code == 404
     assert "Secret Title" not in response.text
+
+
+def test_admin_nav_links_upscaler_only_when_configured(authed_client, monkeypatch):
+    from app import config as gallery_config
+
+    globals_ = gallery_config.templates.env.globals
+    monkeypatch.setitem(globals_, "upscaler_url", "")
+    assert "Upscaler" not in authed_client.get("/admin").text
+
+    monkeypatch.setitem(globals_, "upscaler_url", "https://upscaler.example")
+    page = authed_client.get("/admin").text
+    assert 'href="https://upscaler.example"' in page
+
+
+# ---------------------------------------------------------------------------
+# Join the Collective (/join)
+# ---------------------------------------------------------------------------
+
+
+def test_join_page_without_paylink(client: TestClient, monkeypatch):
+    monkeypatch.setattr(config, "FIRE_OPAL_PAYLINK_URL", "")
+    monkeypatch.setattr(config, "SUPPORT_LINKS", [])
+    response = client.get("/join")
+    assert response.status_code == 200
+    assert "Fire Opal Lifetime Membership" in response.text
+    assert "Membership opens soon." in response.text
+    assert "Become a Fire Opal member" not in response.text
+    assert "Support the Collective" not in response.text
+    assert '<link rel="canonical" href="https://artazzen.com/join">' in response.text
+
+
+def test_join_page_with_paylink_and_support_links(client: TestClient, monkeypatch):
+    monkeypatch.setattr(config, "FIRE_OPAL_PAYLINK_URL", "https://pay.example/fo")
+    monkeypatch.setattr(
+        config,
+        "SUPPORT_LINKS",
+        [{"label": "Buy Me a Coffee", "url": "https://buymeacoffee.example/a"}],
+    )
+    response = client.get("/join")
+    assert response.status_code == 200
+    assert 'href="https://pay.example/fo"' in response.text
+    assert "Membership opens soon." not in response.text
+    assert 'href="https://buymeacoffee.example/a"' in response.text
+    assert "Buy Me a Coffee" in response.text
+
+
+_JOIN_DRAFT_COPY = (
+    "DRAFT COPY",
+    "your name on the Collective",
+    "Member pricing or first refusal",
+    "Behind-the-scenes notes",
+    "Members-only updates",
+    "One-time payment of",
+    "Early-access pricing is available",
+    "first N members",
+    "TODO",
+)
+
+
+@pytest.mark.parametrize("paylink", ["", "https://pay.example/fo"])
+def test_join_page_has_no_placeholder_copy(tmp_path, monkeypatch, paylink):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "a.jpg", title="First Work")
+    monkeypatch.setattr(config, "FIRE_OPAL_PAYLINK_URL", paylink)
+    monkeypatch.setattr(
+        config,
+        "SUPPORT_LINKS",
+        [{"label": "Buy Me a Coffee", "url": "https://buymeacoffee.example/a"}],
+    )
+    with TestClient(app) as c:
+        response = c.get("/join")
+    assert response.status_code == 200
+    for draft in _JOIN_DRAFT_COPY:
+        assert draft not in response.text
+    main = re.search(r'<main class="join-page">(.*?)</main>', response.text, re.DOTALL)
+    assert main is not None
+    visible = unescape(re.sub(r"<[^>]+>", " ", main.group(1)))
+    assert "Founding members are first in line for" in visible
+    assert "[" not in visible
+    assert "]" not in visible
+    description = re.search(
+        r'<meta name="description" content="([^"]*)"', response.text
+    )
+    assert description is not None
+    assert "[" not in description.group(1)
+    assert "]" not in description.group(1)
+    assert description.group(1).endswith(".")
+    assert ("Checkout is handled securely" in visible) is bool(paylink)
+
+
+def test_collection_cards_offer_a_larger_cover(tmp_path, monkeypatch):
+    _curation_fixture(tmp_path, monkeypatch)
+    with TestClient(app) as c:
+        page = c.get("/collections").text
+    srcset = re.search(r'srcset="([^"]+)"', page).group(1)
+    assert " 480w, " in srcset
+    assert srcset.endswith(" 1600w")
+    entry = {"id": "empty-collection"}
+    assert gallery_app.curation.collection_cover(entry) == {
+        "cover_url": "",
+        "cover_srcset": "",
+    }
+
+
+def test_join_feature_uses_configured_artwork(tmp_path, monkeypatch):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "a.jpg", title="First Work")
+    _add_image(image_root, "b#featured.jpg", title="Chosen Work")
+    monkeypatch.setattr(gallery_app.config, "JOIN_FEATURE_IMAGE", "b#featured.jpg")
+    with TestClient(app) as c:
+        page = c.get("/join").text
+    assert '/artwork/b%23featured.jpg"' in page
+    assert "Chosen Work, from the gallery" in page
+    assert "/artwork/a.jpg" not in page
+
+
+def test_join_feature_falls_back_to_first_approved(tmp_path, monkeypatch):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "a.jpg", title="First Work")
+    _add_image(image_root, "hidden.jpg", title="Secret Work", status="pending")
+    for wanted in ("", "missing.jpg", "hidden.jpg"):
+        monkeypatch.setattr(gallery_app.config, "JOIN_FEATURE_IMAGE", wanted)
+        with TestClient(app) as c:
+            page = c.get("/join").text
+        assert '/artwork/a.jpg"' in page
+        assert "Secret Work" not in page
+
+
+def test_join_page_without_artwork(tmp_path, monkeypatch):
+    _make_curation_root(tmp_path, monkeypatch)
+    with TestClient(app) as c:
+        response = c.get("/join")
+    assert response.status_code == 200
+    assert "join-feature" not in response.text
+
+
+def test_join_linked_from_public_nav_and_footer_not_admin(
+    client: TestClient, authed_client: TestClient
+):
+    page = client.get("/").text
+    assert page.count('/join"') == 2  # header nav + footer
+    assert '/join"' not in authed_client.get("/admin").text
+
+
+def test_join_in_sitemap(client: TestClient):
+    assert "<loc>https://artazzen.com/join</loc>" in client.get("/sitemap.xml").text
+
+
+def test_https_url_rejects_other_schemes():
+    assert config._https_url(" https://pay.example/x ", "X") == "https://pay.example/x"
+    assert config._https_url("javascript:alert(1)", "X") == ""
+    assert config._https_url("http://pay.example/x", "X") == ""
+    assert config._https_url("https://", "X") == ""
+    assert config._https_url("https:///missing-host", "X") == ""
+    assert config._https_url("", "X") == ""
+
+
+def test_parse_support_links():
+    links = config._parse_support_links(
+        "Buy Me a Coffee|https://bmc.example/a; GitHub Sponsors | https://gh.example/s;"
+        " bad entry; Evil|javascript:alert(1)"
+    )
+    assert links == [
+        {"label": "Buy Me a Coffee", "url": "https://bmc.example/a"},
+        {"label": "GitHub Sponsors", "url": "https://gh.example/s"},
+    ]
+    assert config._parse_support_links("") == []
+
+
+# ---------------------------------------------------------------------------
+# AI requests: event loop (#249), review page (#250), timeouts and retries (#251)
+# ---------------------------------------------------------------------------
+
+
+async def test_regenerate_does_not_block_event_loop(monkeypatch, tmp_path):
+    """A slow OpenAI request must not stall other requests (#249)."""
+    import threading
+
+    import httpx
+
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setenv("ADMIN_PASSWORD", "testpass")
+    started = threading.Event()
+    release = threading.Event()
+    released_by_test = []
+
+    def slow_request(_path, _meta, _fields):
+        started.set()
+        # On the event loop this blocks the test itself, so the wait can only
+        # end by timing out; off the loop the test releases it.
+        released_by_test.append(release.wait(timeout=5))
+        return {
+            "title": "AI Title",
+            "details": {"status": "success", "attempted_at": time.time()},
+        }
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_request_openai_metadata", slow_request
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://testserver"
+    ) as ac:
+        regen = asyncio.create_task(
+            ac.post(
+                "/admin/ai/regenerate",
+                json={
+                    "images": ["regen_test.jpg"],
+                    "fields": ["caption"],
+                    "preview": True,
+                },
+                headers=_basic_auth_header(),
+            )
+        )
+        try:
+            for _ in range(200):
+                if started.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            assert started.is_set()
+
+            gallery = await asyncio.wait_for(ac.get("/"), timeout=5)
+            assert gallery.status_code == 200
+            assert not release.is_set()
+        finally:
+            release.set()
+        response = await regen
+    assert released_by_test == [True]
+    assert response.status_code == 200
+    assert response.json()["updated"][0]["metadata"]["caption"] == ""
+
+
+def test_review_page_does_not_call_openai(monkeypatch, tmp_path):
+    """Loading the review page never sends an AI request (#250)."""
+
+    async def idle_watcher(_app):
+        # The real watcher is expected to call OpenAI for this image; keep it
+        # out so only the page loads are measured.
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(gallery_app.watcher, "_watch_image_directory", idle_watcher)
+    monkeypatch.setenv("ADMIN_PASSWORD", "testpass")
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    (image_root / "blank.jpg").touch()
+    (image_root / "blank.json").write_text(
+        json.dumps({"title": "", "description": "", "status": "pending"})
+    )
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    calls = []
+
+    def failing_request(_path, _meta, _fields):
+        calls.append(1)
+        return {"details": {"status": "error_http", "attempted_at": time.time()}}
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_request_openai_metadata", failing_request
+    )
+
+    with TestClient(app) as authed_client:
+        authed_client.headers.update(_basic_auth_header())
+        for _ in range(3):
+            response = authed_client.get("/admin/review/blank.jpg")
+            assert response.status_code == 200
+    assert calls == []
+    assert 'data-field="title"' in response.text
+
+
+@pytest.mark.parametrize(
+    ("model", "effort", "tokens", "expected"),
+    [
+        ("gpt-6-luna", "low", 4000, 30.0),
+        ("gpt-6-luna", "high", 8000, 120.0),
+        ("gpt-6-luna", "max", 14000, 300.0),
+        ("gpt-4o", "max", 4000, 30.0),
+    ],
+)
+def test_openai_timeout_scales_with_effort_and_tokens(
+    monkeypatch, model, effort, tokens, expected
+):
+    """The read timeout grows with effort and token limit, capped (#251)."""
+    monkeypatch.setattr(gallery_app.config, "OPENAI_TIMEOUT_SECONDS", 30.0)
+    cfg = {"model": model, "reasoning_effort": effort, "max_output_tokens": tokens}
+    assert gallery_app.config._openai_timeout_seconds(cfg) == expected
+
+
+def test_openai_timeout_keeps_operator_value_above_ceiling(monkeypatch):
+    monkeypatch.setattr(gallery_app.config, "OPENAI_TIMEOUT_SECONDS", 400.0)
+    cfg = {"model": "gpt-6-luna", "reasoning_effort": "max", "max_output_tokens": 14000}
+    assert gallery_app.config._openai_timeout_seconds(cfg) == 400.0
+
+
+def test_request_timeout_is_reported_as_error_timeout(monkeypatch, tmp_path):
+    """A timeout gets its own status and records the settings used (#251)."""
+    seen_timeouts = []
+
+    class TimingOutClient:
+        def __init__(self, **kwargs):
+            seen_timeouts.append((kwargs["timeout"].connect, kwargs["timeout"].read))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def post(self, *_args, **_kwargs):
+            request = gallery_app.httpx.Request(
+                "POST", "https://api.openai.com/v1/responses"
+            )
+            raise gallery_app.httpx.ReadTimeout("slow", request=request)
+
+    monkeypatch.setattr(gallery_app.config, "OPENAI_TIMEOUT_SECONDS", 30.0)
+    monkeypatch.setattr(
+        gallery_app.config,
+        "runtime_ai_config",
+        {"model": "gpt-6-luna", "reasoning_effort": "high", "max_output_tokens": 8000},
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_prepare_image_for_openai",
+        lambda _path: "data:image/jpeg;base64,eA==",
+    )
+    monkeypatch.setattr(gallery_app.httpx, "Client", TimingOutClient)
+
+    result = gallery_app._request_openai_metadata(tmp_path / "x.jpg", {}, ["title"])
+    details = result["details"]
+
+    assert seen_timeouts == [(30.0, 120.0)]
+    assert details["status"] == "error_timeout"
+    assert "120 s" in details["error"]
+    assert details["request_settings"] == {
+        "model": "gpt-6-luna",
+        "reasoning_effort": "high",
+        "max_output_tokens": 8000,
+    }
+
+
+@pytest.mark.parametrize("failure", ["error_timeout", "error_incomplete"])
+def test_watcher_waits_for_new_settings_after_settings_bound_failure(
+    monkeypatch, tmp_path, failure
+):
+    """No unchanged retry after a timeout or incomplete reply (#251)."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    image_path = image_root / "stuck.jpg"
+    image_path.touch()
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.config,
+        "runtime_ai_config",
+        {"model": "gpt-6-luna", "reasoning_effort": "high", "max_output_tokens": 8000},
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    calls = []
+
+    def failing_request(_path, _meta, _fields):
+        calls.append(1)
+        ai_cfg = gallery_app.config._get_ai_config()
+        stale = time.time() - gallery_app.config.AI_RETRY_DELAY_SECONDS - 1
+        return {
+            "title": "",
+            "description": "",
+            "details": {
+                "status": failure,
+                "attempted_at": stale,
+                "request_settings": gallery_app.ai_metadata._request_settings(ai_cfg),
+            },
+        }
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_request_openai_metadata", failing_request
+    )
+
+    gallery_app.watcher._scan_pending_files()
+    _age_auto_retry_state(image_path)
+    gallery_app.watcher._scan_pending_files()
+    assert len(calls) == 1
+
+    stored = json.loads(image_path.with_suffix(".json").read_text())
+    schema = json.loads(gallery_app.config.SCHEMA_PATH.read_text())
+    jsonschema.validate(instance=stored, schema=schema)
+
+    # A changed effort is a different request, so the retry budget applies again.
+    gallery_app.config.runtime_ai_config["reasoning_effort"] = "low"
+    _age_auto_retry_state(image_path)
+    gallery_app.watcher._scan_pending_files()
+    assert len(calls) == 2
+
+
+def test_watcher_grants_fresh_budget_when_settings_change(monkeypatch, tmp_path):
+    """A settings change after an exhausted budget still allows a retry."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    image_path = image_root / "stuck.jpg"
+    image_path.touch()
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.config, "AI_MAX_RETRIES", 1)
+    monkeypatch.setattr(
+        gallery_app.config,
+        "runtime_ai_config",
+        {"model": "gpt-6-luna", "reasoning_effort": "high", "max_output_tokens": 8000},
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    statuses = iter(["error_http", "error_timeout", "error_timeout"])
+    calls = []
+
+    def failing_request(_path, _meta, _fields):
+        calls.append(1)
+        ai_cfg = gallery_app.config._get_ai_config()
+        return {
+            "title": "",
+            "description": "",
+            "details": {
+                "status": next(statuses),
+                "attempted_at": time.time() - gallery_app.config.AI_RETRY_DELAY_SECONDS,
+                "request_settings": gallery_app.ai_metadata._request_settings(ai_cfg),
+            },
+        }
+
+    def rewind_dispatch():
+        # The watcher reserves a dispatch just before the request records its
+        # attempt time; keep that order while skipping the retry delay.
+        key = gallery_app.ai_metadata._retry_key(image_path)
+        signature, retries, _ = gallery_app.ai_metadata._auto_retries[key]
+        gallery_app.ai_metadata._auto_retries[key] = (signature, retries, 0.0)
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_request_openai_metadata", failing_request
+    )
+
+    gallery_app.watcher._scan_pending_files()  # first attempt: error_http
+    rewind_dispatch()
+    gallery_app.watcher._scan_pending_files()  # the one retry: error_timeout
+    rewind_dispatch()
+    gallery_app.watcher._scan_pending_files()  # held: same settings
+    assert len(calls) == 2
+
+    gallery_app.config.runtime_ai_config["max_output_tokens"] = 12000
+    gallery_app.watcher._scan_pending_files()  # fresh budget for new settings
+    assert len(calls) == 3
+    gallery_app.watcher._scan_pending_files()  # held again: same new settings
+    assert len(calls) == 3
+
+
+def test_regenerate_keeps_edits_made_during_the_request(monkeypatch, tmp_path):
+    """An approval saved while OpenAI runs must survive the write (#249)."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    sidecar = _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+
+    def populate_while_admin_approves(path, meta, only_fields=None, persist=True):
+        current = json.loads(sidecar.read_text())
+        current["status"] = "approved"
+        current["description"] = "Edited by admin"
+        current["title"] = "Title typed by admin"
+        sidecar.write_text(json.dumps(current))
+        return {
+            **meta,
+            "title": "AI Title",
+            "caption": "AI Caption",
+            "ai_fields": ["caption", "title"],
+            "ai_generated": True,
+            "ai_details": {"status": "success"},
+        }
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_populate_missing_metadata",
+        populate_while_admin_approves,
+    )
+
+    response = asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request(
+                {"images": ["regen_test.jpg"], "fields": ["caption", "title"]}
+            ),
+            _=None,
+        )
+    )
+    assert json.loads(response.body)["updated"]
+
+    stored = json.loads(sidecar.read_text())
+    assert stored["status"] == "approved"
+    assert stored["description"] == "Edited by admin"
+    assert stored["caption"] == "AI Caption"
+    assert "caption" in stored["ai_fields"]
+    # A targeted field edited during the request keeps the edit.
+    assert stored["title"] == "Title typed by admin"
+    assert "title" not in stored["ai_fields"]
+
+
+def test_regenerate_discards_result_when_image_is_replaced(monkeypatch, tmp_path):
+    """Metadata generated from old bytes must not be attached to a replacement."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    sidecar = _write_regen_sidecar(image_root)
+    before = sidecar.read_bytes()
+    image_path = image_root / "regen_test.jpg"
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+
+    def populate_while_image_is_replaced(path, meta, only_fields=None, persist=True):
+        image_path.write_bytes(b"replacement image bytes")
+        return {
+            **meta,
+            "caption": "Caption for the old image",
+            "ai_fields": ["caption"],
+            "ai_generated": True,
+            "ai_details": {"status": "success"},
+        }
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_populate_missing_metadata",
+        populate_while_image_is_replaced,
+    )
+
+    response = asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request({"images": ["regen_test.jpg"], "fields": ["caption"]}),
+            _=None,
+        )
+    )
+    payload = json.loads(response.body)
+
+    assert payload["updated"] == []
+    assert payload["errors"] == [
+        {
+            "name": "regen_test.jpg",
+            "error": (
+                "Image changed while AI generation was running; "
+                "generated metadata discarded"
+            ),
+        }
+    ]
+    assert sidecar.read_bytes() == before
+
+
+def test_watcher_discards_result_when_image_is_replaced(monkeypatch, tmp_path):
+    """The watcher's own request must not describe a replaced image either."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    image_path = image_root / "fresh.jpg"
+    image_path.write_bytes(b"first upload")
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    sent = []
+
+    def request_while_image_is_replaced(_path, _meta, _fields):
+        sent.append(image_path.read_bytes())
+        if len(sent) == 1:
+            image_path.write_bytes(b"a different image under the same name")
+        return {
+            "title": f"Title for upload {len(sent)}",
+            "details": {"status": "success", "attempted_at": time.time()},
+        }
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_request_openai_metadata",
+        request_while_image_is_replaced,
+    )
+
+    gallery_app.watcher._scan_pending_files()
+    stored = json.loads(image_path.with_suffix(".json").read_text())
+    assert stored["title"] == ""
+    assert stored["ai_details"] == {}
+
+    # The replacement is a new file, so the next scan sends it without delay.
+    gallery_app.watcher._scan_pending_files()
+    assert sent == [b"first upload", b"a different image under the same name"]
+    stored = json.loads(image_path.with_suffix(".json").read_text())
+    assert stored["title"] == "Title for upload 2"
+
+
+def test_watcher_does_not_recreate_sidecar_of_deleted_image(monkeypatch, tmp_path):
+    """An image deleted during the watcher's request leaves no sidecar behind."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    image_path = image_root / "gone.jpg"
+    image_path.write_bytes(b"soon deleted")
+    sidecar = image_path.with_suffix(".json")
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+
+    def request_while_image_is_deleted(_path, _meta, _fields):
+        image_path.unlink()
+        sidecar.unlink()
+        return {
+            "title": "Title for the deleted image",
+            "details": {"status": "success", "attempted_at": time.time()},
+        }
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_request_openai_metadata",
+        request_while_image_is_deleted,
+    )
+
+    gallery_app.watcher._scan_pending_files()
+    assert not sidecar.exists()
+
+
+def test_ai_population_skips_image_deleted_before_signature(monkeypatch, tmp_path):
+    """A stale watcher path must not make a paid call or recreate a sidecar."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    image_path = image_root / "gone.jpg"
+    sidecar = image_path.with_suffix(".json")
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+
+    def unexpected_request(*_args):
+        raise AssertionError("missing image must not be sent to OpenAI")
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_request_openai_metadata", unexpected_request
+    )
+
+    result = gallery_app.ai_metadata._populate_missing_metadata(
+        image_path,
+        {"title": "", "description": "", "ai_details": {}},
+        persist=True,
+    )
+
+    assert result["title"] == ""
+    assert not sidecar.exists()
+
+
+def test_regeneration_merge_rejects_missing_initial_image(monkeypatch, tmp_path):
+    """Admin regeneration cannot write a sidecar when its snapshot was missing."""
+    from app import routes_admin
+
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    image_path = image_root / "gone.jpg"
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+
+    stored = routes_admin._merge_regenerated(
+        image_path,
+        {"title": ""},
+        {"title": "AI title", "ai_details": {"status": "success"}},
+        {"title"},
+        (0, 0, 0),
+    )
+
+    assert stored is None
+    assert not image_path.with_suffix(".json").exists()
+
+
+def test_delete_waits_for_a_watcher_write_in_progress(monkeypatch, tmp_path):
+    """A delete cannot land between the watcher's image check and its write."""
+    from fastapi import BackgroundTasks
+
+    from app import routes_admin
+
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    image_path = image_root / "gone.jpg"
+    image_path.write_bytes(b"soon deleted")
+    sidecar = image_path.with_suffix(".json")
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_request_openai_metadata",
+        lambda _path, _meta, _fields: {
+            "title": "AI Title",
+            "details": {"status": "success", "attempted_at": time.time()},
+        },
+    )
+    writing = threading.Event()
+    deleted = threading.Event()
+    real_persist = gallery_app.ai_metadata._persist_populated_fields
+
+    def slow_persist(*args):
+        # The image check has passed; give a delete the chance to slip in.
+        writing.set()
+        deleted.wait(timeout=0.5)
+        return real_persist(*args)
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_persist_populated_fields", slow_persist
+    )
+    scan = threading.Thread(target=gallery_app.watcher._scan_pending_files)
+    scan.start()
+    assert writing.wait(timeout=2)
+
+    async def delete_without_blocking_the_loop():
+        task = asyncio.create_task(
+            routes_admin.soft_delete_image("gone.jpg", BackgroundTasks(), _=None)
+        )
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        deleted.set()
+        await task
+
+    asyncio.run(delete_without_blocking_the_loop())
+    scan.join(timeout=5)
+    assert not scan.is_alive()
+
+    assert (image_root / ".trash" / "gone.jpg").is_file()
+    assert not sidecar.exists()
+
+
+def test_cancelled_regenerate_keeps_claim_until_worker_finishes(monkeypatch, tmp_path):
+    """Cancelling the handler must not expose a still-running paid request."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocking_populate(path, meta, only_fields=None, persist=True):
+        started.set()
+        assert release.wait(timeout=5)
+        return {
+            **meta,
+            "caption": "AI Caption",
+            "ai_fields": ["caption"],
+            "ai_generated": True,
+            "ai_details": {"status": "success"},
+        }
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_populate_missing_metadata", blocking_populate
+    )
+    image_path = gallery_app.sidecars._resolve_image_path("regen_test.jpg")
+
+    async def scenario():
+        task = asyncio.create_task(
+            gallery_app.regenerate_ai_metadata(
+                _regen_request({"images": ["regen_test.jpg"], "fields": ["caption"]}),
+                _=None,
+            )
+        )
+        assert await asyncio.to_thread(started.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        with gallery_app.ai_metadata._claim_request(image_path) as claimed:
+            assert not claimed
+        # A second cancellation (anyio scopes, as under BaseHTTPMiddleware,
+        # re-deliver it while the handler is still unwinding) must not free
+        # the image either.
+        task.cancel()
+        await asyncio.sleep(0.05)
+        with gallery_app.ai_metadata._claim_request(image_path) as claimed:
+            assert not claimed
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        for _ in range(200):
+            with gallery_app.ai_metadata._claim_request(image_path) as claimed:
+                if claimed:
+                    break
+            await asyncio.sleep(0.01)
+        assert claimed
+
+    asyncio.run(scenario())
+
+
+def test_cancelled_regenerate_keeps_claim_until_merge_finishes(monkeypatch, tmp_path):
+    """Cancellation during the merge must not expose its image or skip reset."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    started = threading.Event()
+    release = threading.Event()
+    resets = []
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_populate_missing_metadata",
+        lambda path, meta, only_fields=None, persist=True: {
+            **meta,
+            "caption": "AI Caption",
+            "ai_fields": ["caption"],
+            "ai_generated": True,
+            "ai_details": {"status": "success"},
+        },
+    )
+
+    def blocking_merge(path, original, candidate, generated, image_signature):
+        started.set()
+        assert release.wait(timeout=5)
+        return candidate
+
+    monkeypatch.setattr(routes_admin, "_merge_regenerated", blocking_merge)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_reset_auto_retry_budget",
+        lambda path: resets.append(path),
+    )
+    image_path = gallery_app.sidecars._resolve_image_path("regen_test.jpg")
+
+    async def scenario():
+        task = asyncio.create_task(
+            gallery_app.regenerate_ai_metadata(
+                _regen_request({"images": ["regen_test.jpg"], "fields": ["caption"]}),
+                _=None,
+            )
+        )
+        assert await asyncio.to_thread(started.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        with gallery_app.ai_metadata._claim_request(image_path) as claimed:
+            assert not claimed
+
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        for _ in range(200):
+            with gallery_app.ai_metadata._claim_request(image_path) as claimed:
+                if claimed:
+                    break
+            await asyncio.sleep(0.01)
+        assert claimed
+        assert resets == [image_path]
+
+    asyncio.run(scenario())
+
+
+def test_regenerate_refuses_image_with_request_in_flight(monkeypatch, tmp_path):
+    """A writing regeneration does not send an image already being sent."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    calls = []
+
+    def counting_populate(path, meta, only_fields=None, persist=True):
+        calls.append(1)
+        return meta
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_populate_missing_metadata", counting_populate
+    )
+    image_path = gallery_app.sidecars._resolve_image_path("regen_test.jpg")
+
+    with gallery_app.ai_metadata._claim_request(image_path):
+        response = asyncio.run(
+            gallery_app.regenerate_ai_metadata(
+                _regen_request({"images": ["regen_test.jpg"], "fields": ["caption"]}),
+                _=None,
+            )
+        )
+        payload = json.loads(response.body)
+        assert payload["errors"][0]["error"].startswith("An AI request")
+        assert calls == []
+
+        # Previews write nothing, so they are not held back.
+        asyncio.run(
+            gallery_app.regenerate_ai_metadata(
+                _regen_request(
+                    {
+                        "images": ["regen_test.jpg"],
+                        "fields": ["caption"],
+                        "preview": True,
+                    }
+                ),
+                _=None,
+            )
+        )
+        assert calls == [1]
+
+
+def test_watcher_skips_image_with_request_in_flight(monkeypatch, tmp_path):
+    """The watcher neither sends nor spends a retry while an admin request runs."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    image_path = image_root / "busy.jpg"
+    image_path.touch()
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    calls = []
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_request_openai_metadata",
+        lambda *_a: calls.append(1) or {"details": {"status": "error_http"}},
+    )
+
+    with gallery_app.ai_metadata._claim_request(image_path):
+        gallery_app.watcher._scan_pending_files()
+    assert calls == []
+    key = gallery_app.ai_metadata._retry_key(image_path)
+    assert key not in gallery_app.ai_metadata._auto_retries
+
+    gallery_app.watcher._scan_pending_files()
+    assert calls == [1]
+
+
+def test_forced_regenerate_keeps_provenance_for_unchanged_value(monkeypatch, tmp_path):
+    """A forced run that returns the same title still marks it AI-generated."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    sidecar = _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_populate_missing_metadata",
+        lambda path, meta, only_fields=None, persist=True: {
+            **meta,
+            "title": "Original Title",
+            "ai_fields": ["title"],
+            "ai_generated": True,
+            "ai_details": {"status": "success"},
+        },
+    )
+
+    asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request(
+                {"images": ["regen_test.jpg"], "fields": ["title"], "force": True}
+            ),
+            _=None,
+        )
+    )
+    stored = json.loads(sidecar.read_text())
+    assert stored["title"] == "Original Title"
+    assert "title" in stored["ai_fields"]
+
+
+def test_forced_regenerate_preserves_field_omitted_from_success(monkeypatch, tmp_path):
+    """A partial successful response must not blank an omitted forced field."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    sidecar = _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_populate_missing_metadata",
+        lambda path, meta, only_fields=None, persist=True: {
+            **meta,
+            "title": "AI Title",
+            "ai_fields": ["title"],
+            "ai_generated": True,
+            "ai_details": {"status": "success"},
+        },
+    )
+
+    asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request(
+                {
+                    "images": ["regen_test.jpg"],
+                    "fields": ["title", "description"],
+                    "force": True,
+                }
+            ),
+            _=None,
+        )
+    )
+    stored = json.loads(sidecar.read_text())
+    assert stored["title"] == "AI Title"
+    assert stored["description"] == "Original description"
+    assert stored["ai_fields"] == ["title"]
+
+
+@pytest.mark.parametrize("ai_enabled", [True, False])
+def test_forced_preview_reports_field_the_ai_left_empty(
+    monkeypatch, tmp_path, ai_enabled
+):
+    """The review page's AI button must not get a blank back as a result.
+
+    It sends a forced preview for one field and puts the returned value in
+    the form. The field is blanked before the request, so an empty reply (or
+    no request at all, with AI switched off after an earlier success) used to
+    come back as a successful empty value.
+    """
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    sidecar = _write_regen_sidecar(image_root)
+    current = json.loads(sidecar.read_text())
+    current["ai_details"] = {"status": "success"}
+    sidecar.write_text(json.dumps(current))
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.config,
+        "runtime_ai_config",
+        {**gallery_app.config._get_ai_config(), "enabled": ai_enabled},
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_request_openai_metadata",
+        lambda _path, _meta, _fields: {
+            "description": "",
+            "details": {"status": "success", "attempted_at": time.time()},
+        },
+    )
+
+    response = asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request(
+                {
+                    "images": ["regen_test.jpg"],
+                    "fields": ["description"],
+                    "force": True,
+                    "preview": True,
+                }
+            ),
+            _=None,
+        )
+    )
+    payload = json.loads(response.body)
+    assert payload["updated"] == []
+    assert payload["errors"][0]["name"] == "regen_test.jpg"
+    assert "description" in payload["errors"][0]["error"]
+
+
+def test_forced_preview_keeps_stored_value_for_omitted_field(monkeypatch, tmp_path):
+    """A partial forced preview shows the stored value, not the blank."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_request_openai_metadata",
+        lambda _path, _meta, _fields: {
+            "title": "AI Title",
+            "description": "",
+            "details": {"status": "success", "attempted_at": time.time()},
+        },
+    )
+
+    response = asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request(
+                {
+                    "images": ["regen_test.jpg"],
+                    "fields": ["title", "description"],
+                    "force": True,
+                    "preview": True,
+                }
+            ),
+            _=None,
+        )
+    )
+    payload = json.loads(response.body)
+    assert payload["errors"] == []
+    metadata = payload["updated"][0]["metadata"]
+    assert metadata["title"] == "AI Title"
+    assert metadata["description"] == "Original description"
+
+
+def test_regenerate_does_not_claim_ai_when_every_field_was_edited(
+    monkeypatch, tmp_path
+):
+    """If the admin edits every targeted field meanwhile, nothing is AI-marked."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    sidecar = _write_regen_sidecar(image_root)
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+
+    def populate_while_admin_types(path, meta, only_fields=None, persist=True):
+        current = json.loads(sidecar.read_text())
+        current["caption"] = "Caption typed by admin"
+        sidecar.write_text(json.dumps(current))
+        return {
+            **meta,
+            "caption": "AI Caption",
+            "ai_fields": ["caption"],
+            "ai_generated": True,
+            "ai_details": {"status": "success"},
+        }
+
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_populate_missing_metadata",
+        populate_while_admin_types,
+    )
+
+    asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request({"images": ["regen_test.jpg"], "fields": ["caption"]}),
+            _=None,
+        )
+    )
+    stored = json.loads(sidecar.read_text())
+    assert stored["caption"] == "Caption typed by admin"
+    assert stored["ai_generated"] is False
+    assert "caption" not in stored["ai_fields"]
+
+
+def test_regenerate_marks_provenance_for_whitespace_only_field(monkeypatch, tmp_path):
+    """A field holding only spaces counts as empty, as it does for the generator."""
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    sidecar = _write_regen_sidecar(image_root)
+    current = json.loads(sidecar.read_text())
+    current["caption"] = "   "
+    sidecar.write_text(json.dumps(current))
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_populate_missing_metadata",
+        lambda path, meta, only_fields=None, persist=True: {
+            **meta,
+            "caption": "AI Caption",
+            "ai_fields": ["caption"],
+            "ai_generated": True,
+            "ai_details": {"status": "success"},
+        },
+    )
+
+    asyncio.run(
+        gallery_app.regenerate_ai_metadata(
+            _regen_request({"images": ["regen_test.jpg"], "fields": ["caption"]}),
+            _=None,
+        )
+    )
+    stored = json.loads(sidecar.read_text())
+    assert stored["caption"] == "AI Caption"
+    assert "caption" in stored["ai_fields"]
+
+
+def test_connect_timeout_stays_retryable(monkeypatch, tmp_path):
+    """Only a read timeout is settings-bound; a connect timeout is retried."""
+
+    class ConnectTimingOutClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def post(self, *_args, **_kwargs):
+            request = gallery_app.httpx.Request(
+                "POST", "https://api.openai.com/v1/responses"
+            )
+            raise gallery_app.httpx.ConnectTimeout("no route", request=request)
+
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    image_path = image_root / "stuck.jpg"
+    image_path.touch()
+    monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
+    monkeypatch.setattr(
+        gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
+    )
+    monkeypatch.setattr(
+        gallery_app.ai_metadata,
+        "_prepare_image_for_openai",
+        lambda _path: "data:image/jpeg;base64,eA==",
+    )
+    monkeypatch.setattr(gallery_app.httpx, "Client", ConnectTimingOutClient)
+
+    result = gallery_app._request_openai_metadata(image_path, {}, ["title"])
+    assert result["details"]["status"] == "error_http"
+
+    details = dict(result["details"])
+    details["attempted_at"] = (
+        time.time() - gallery_app.config.AI_RETRY_DELAY_SECONDS - 1
+    )
+    metadata = {"title": "", "ai_details": details}
+    key = gallery_app.ai_metadata._retry_key(image_path)
+    monkeypatch.setitem(
+        gallery_app.ai_metadata._auto_retries,
+        key,
+        (gallery_app.ai_metadata._file_signature(image_path), 0, 0.0),
+    )
+    assert gallery_app.ai_metadata._auto_retry_due(image_path, metadata)

@@ -1,12 +1,16 @@
 """Paths, environment configuration, and runtime AI settings."""
 
+import json
 import logging
 import os
 import threading
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi.templating import Jinja2Templates
+from jsonschema import SchemaError, ValidationError
+from jsonschema import validate as js_validate
 
 # --- Configuration ---
 # The repository root (this file lives in app/).
@@ -19,9 +23,13 @@ _USING_VOLUME = IMAGES_DIR != STATIC_DIR / "images"
 # Images are always served from /images (approved-only, see app/media.py),
 # whether or not IMAGES_DIR is a mounted volume.
 IMAGES_URL_PREFIX = "/images"
-# Pre-generated WebP derivative widths: gallery grids and the detail page.
+# Pre-generated WebP derivative widths: gallery grids, the detail page, and
+# the detail page's enlarged view (built only for sources wider than the
+# display size).
 THUMB_WIDTH = 480
 DISPLAY_WIDTH = 1600
+LARGE_WIDTH = 2560
+DERIVATIVE_WIDTHS = (THUMB_WIDTH, DISPLAY_WIDTH, LARGE_WIDTH)
 WEBP_QUALITY = 80
 # Derivatives built for existing images per watcher scan (5 s apart).
 DERIVATIVE_BACKFILL_PER_SCAN = 5
@@ -64,13 +72,45 @@ OPENAI_DEFAULT_MODEL = "gpt-6-luna"
 # Reasoning model families: no 'temperature' parameter, and they spend output
 # tokens on reasoning before emitting text.
 REASONING_MODEL_PREFIXES = ("gpt-5", "gpt-6")
-REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 DEFAULT_REASONING_EFFORT = "low"
-# Efforts a model rejects with HTTP 400.
+# Models offered in the admin settings, with list prices and the efforts each
+# one accepts. Shipped data; see ai_config/README.md.
+MODEL_CATALOG_PATH = BASE_DIR / "ai_config" / "models.json"
+MODEL_CATALOG_SCHEMA_PATH = BASE_DIR / "ai_config" / "models.schema.json"
+
+
+def _load_model_catalog(path: Path) -> dict[str, Any]:
+    """Read the model catalog and check it against its schema.
+
+    A missing or invalid file must not stop the public site, so it yields an
+    empty catalog (no model listed, no effort blocked) and an error in the log.
+    """
+    try:
+        catalog = json.loads(path.read_text(encoding="utf-8"))
+        schema = json.loads(MODEL_CATALOG_SCHEMA_PATH.read_text(encoding="utf-8"))
+        js_validate(instance=catalog, schema=schema)
+        model_ids = [entry["id"] for entry in catalog["models"]]
+        if len(model_ids) != len(set(model_ids)):
+            raise ValueError("model ids must be unique")
+        return catalog
+    except (OSError, ValueError, ValidationError, SchemaError):
+        logging.getLogger(__name__).exception("Model catalog %s is unusable", path)
+        return {"as_of": "", "estimated_input_tokens_per_image": 0, "models": []}
+
+
+MODEL_CATALOG: dict[str, Any] = _load_model_catalog(MODEL_CATALOG_PATH)
+# Efforts a model rejects with HTTP 400. A model outside the catalog has no
+# entry, so nothing is blocked for it.
 UNSUPPORTED_REASONING_EFFORTS: dict[str, frozenset[str]] = {
-    "gpt-6-astra": frozenset({"none"}),
-    "gpt-6.1-sol": frozenset({"none", "minimal"}),
+    entry["id"]: frozenset(REASONING_EFFORTS) - frozenset(entry["reasoning_efforts"])
+    for entry in MODEL_CATALOG["models"]
 }
+# Bounds for the admin "Max output tokens" setting. Reasoning models spend
+# output tokens on reasoning before emitting text, so a small budget yields
+# incomplete (empty-text) responses.
+MIN_OUTPUT_TOKENS = 4000
+MAX_OUTPUT_TOKENS = 14000
 
 
 def _coerce_reasoning_effort(value: Any, model: str) -> str:
@@ -83,10 +123,56 @@ def _coerce_reasoning_effort(value: Any, model: str) -> str:
     return effort
 
 
+def _coerce_max_output_tokens(value: Any, default: int = MIN_OUTPUT_TOKENS) -> int:
+    """Return an output token limit inside the allowed range.
+
+    A value that is not a finite number yields `default` (itself clamped).
+    """
+    try:
+        tokens = int(value)
+    except (TypeError, ValueError, OverflowError):
+        tokens = default
+    return max(MIN_OUTPUT_TOKENS, min(MAX_OUTPUT_TOKENS, tokens))
+
+
 try:
     OPENAI_TIMEOUT_SECONDS = float(os.getenv("OPENAI_TIMEOUT_SECONDS", "30"))
 except ValueError:
     OPENAI_TIMEOUT_SECONDS = 30.0
+
+# OPENAI_TIMEOUT_SECONDS fits the default settings (low effort, the minimum
+# token limit). Higher efforts and limits make a reasoning model think longer,
+# so the read timeout grows with both, up to this ceiling.
+OPENAI_MAX_TIMEOUT_SECONDS = 300.0
+REASONING_EFFORT_TIMEOUT_FACTORS: dict[str, float] = {
+    "none": 1.0,
+    "minimal": 1.0,
+    "low": 1.0,
+    "medium": 1.5,
+    "high": 2.0,
+    "xhigh": 3.0,
+    "max": 4.0,
+}
+
+
+def _openai_timeout_seconds(ai_cfg: dict[str, Any]) -> float:
+    """Return the OpenAI read timeout for the given AI settings.
+
+    The base timeout is scaled by the reasoning effort (reasoning models only)
+    and by the output token limit relative to MIN_OUTPUT_TOKENS, then capped.
+    It never drops below OPENAI_TIMEOUT_SECONDS, and an operator who sets that
+    above the ceiling keeps their value.
+    """
+    timeout = OPENAI_TIMEOUT_SECONDS
+    if str(ai_cfg.get("model", "")).startswith(REASONING_MODEL_PREFIXES):
+        timeout *= REASONING_EFFORT_TIMEOUT_FACTORS.get(
+            str(ai_cfg.get("reasoning_effort", "")), 1.0
+        )
+    tokens = _coerce_max_output_tokens(ai_cfg.get("max_output_tokens"))
+    timeout *= tokens / MIN_OUTPUT_TOKENS
+    ceiling = max(OPENAI_MAX_TIMEOUT_SECONDS, OPENAI_TIMEOUT_SECONDS)
+    return max(OPENAI_TIMEOUT_SECONDS, min(timeout, ceiling))
+
 
 # Create necessary directories if they don't exist
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
@@ -100,6 +186,50 @@ logger = logging.getLogger(__name__)
 
 templates = Jinja2Templates(directory=TEMPLATES_DIR)
 templates.env.globals["site_url"] = SITE_URL
+# Public URL of the separate upscaler service (services/upscaler). The admin
+# nav links to it only when set; the gallery itself never upscales.
+templates.env.globals["upscaler_url"] = os.getenv("UPSCALER_URL", "").strip()
+
+
+def _https_url(value: str, name: str) -> str:
+    """Return ``value`` if it is a valid https URL, else "" (logged)."""
+    value = value.strip()
+    if not value:
+        return ""
+    try:
+        parsed = urlsplit(value)
+        valid = parsed.scheme.lower() == "https" and bool(parsed.hostname)
+    except ValueError:
+        valid = False
+    if not valid:
+        logger.warning("Ignoring %s: only valid https:// URLs are allowed", name)
+        return ""
+    return value
+
+
+def _parse_support_links(raw: str) -> list[dict[str, str]]:
+    """Parse ``Label|https://url; Label|https://url`` into label/url dicts."""
+    links: list[dict[str, str]] = []
+    for entry in raw.split(";"):
+        label, sep, url = entry.partition("|")
+        label = label.strip()
+        url = _https_url(url, "SUPPORT_LINKS entry") if sep else ""
+        if label and url:
+            links.append({"label": label, "url": url})
+        elif entry.strip():
+            logger.warning("Ignoring malformed SUPPORT_LINKS entry: %r", entry)
+    return links
+
+
+# Hosted checkout for the early-access Fire Opal lifetime membership (/join).
+FIRE_OPAL_PAYLINK_URL = _https_url(
+    os.getenv("FIRE_OPAL_PAYLINK_URL", ""), "FIRE_OPAL_PAYLINK_URL"
+)
+# Sponsorship/donation links on other platforms (/join), optional.
+SUPPORT_LINKS = _parse_support_links(os.getenv("SUPPORT_LINKS", ""))
+# Artwork shown beside the offer on /join: the file name of an approved image
+# (a path is accepted; only its last part is used). Optional.
+JOIN_FEATURE_IMAGE = Path(os.getenv("JOIN_FEATURE_IMAGE", "").strip()).name
 
 # RLock: writers that must make a read-merge-write cycle atomic (e.g. the
 # AI populate persist path) hold it across _write_sidecar, which acquires
@@ -135,14 +265,6 @@ def _get_ai_config() -> dict[str, Any]:
         temperature = float(cfg.get("temperature", 0.6))
     except (TypeError, ValueError):
         temperature = 0.6
-    try:
-        max_output_tokens = int(cfg.get("max_output_tokens", 600))
-    except (TypeError, ValueError):
-        max_output_tokens = 600
-    # Reasoning models spend output tokens on reasoning before emitting text;
-    # too small a budget yields incomplete (empty-text) responses.
-    if model.startswith(REASONING_MODEL_PREFIXES) and max_output_tokens < 1200:
-        max_output_tokens = 1200
     return {
         "enabled": enabled,
         "model": model,
@@ -150,7 +272,7 @@ def _get_ai_config() -> dict[str, Any]:
         "reasoning_effort": _coerce_reasoning_effort(
             cfg.get("reasoning_effort"), model
         ),
-        "max_output_tokens": max_output_tokens,
+        "max_output_tokens": _coerce_max_output_tokens(cfg.get("max_output_tokens")),
         "default_artist": str(cfg.get("default_artist", "")),
         "artist_in_prompt": _coerce_bool(cfg.get("artist_in_prompt", False)),
         "default_copyright": str(cfg.get("default_copyright", "")),
@@ -199,6 +321,16 @@ AI_RETRY_DELAY_SECONDS = max(
 )
 
 
+# Read by the admin settings form.
+templates.env.globals["ai_models"] = MODEL_CATALOG
+templates.env.globals["ai_default_model"] = OPENAI_DEFAULT_MODEL
+templates.env.globals["ai_token_limits"] = {
+    "min": MIN_OUTPUT_TOKENS,
+    "max": MAX_OUTPUT_TOKENS,
+}
+templates.env.globals["ai_max_retries"] = AI_MAX_RETRIES
+
+
 def _default_ai_config_from_env() -> dict[str, Any]:
     return {
         "enabled": _parse_bool_env(os.getenv("AI_METADATA_ENABLED"), True),
@@ -207,8 +339,8 @@ def _default_ai_config_from_env() -> dict[str, Any]:
             os.getenv("OPENAI_IMAGE_METADATA_TEMPERATURE"), 0.6
         ),
         "reasoning_effort": DEFAULT_REASONING_EFFORT,
-        "max_output_tokens": _parse_int_env(
-            os.getenv("OPENAI_IMAGE_METADATA_MAX_TOKENS"), 600
+        "max_output_tokens": _coerce_max_output_tokens(
+            os.getenv("OPENAI_IMAGE_METADATA_MAX_TOKENS")
         ),
         "default_artist": os.getenv("DEFAULT_ARTIST", ""),
         "artist_in_prompt": False,
@@ -228,11 +360,9 @@ def _sanitize_ai_config(cfg: dict[str, Any]) -> dict[str, Any]:
             out["temperature"] = max(0.0, min(2.0, t))
         except (TypeError, ValueError):
             pass
-        try:
-            tok = int(cfg.get("max_output_tokens", out["max_output_tokens"]))
-            out["max_output_tokens"] = max(16, min(4000, tok))
-        except (TypeError, ValueError):
-            pass
+        out["max_output_tokens"] = _coerce_max_output_tokens(
+            cfg.get("max_output_tokens"), out["max_output_tokens"]
+        )
         if isinstance(cfg.get("default_artist"), str):
             out["default_artist"] = cfg["default_artist"].strip()
         if "artist_in_prompt" in cfg:
@@ -246,7 +376,6 @@ def _sanitize_ai_config(cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 def _load_ai_config() -> dict[str, Any]:
-    import json
     from contextlib import suppress
 
     base = _default_ai_config_from_env()

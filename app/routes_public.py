@@ -3,6 +3,7 @@
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 from xml.etree import ElementTree
 
@@ -32,18 +33,30 @@ async def robots_txt():
 async def sitemap_xml():
     site = config.SITE_URL.rstrip("/")
     root = ElementTree.Element(
-        "urlset", {"xmlns": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+        "urlset",
+        {
+            "xmlns": "http://www.sitemaps.org/schemas/sitemap/0.9",
+            "xmlns:image": "http://www.google.com/schemas/sitemap-image/1.1",
+        },
     )
 
-    def add_url(path: str, source_paths: list[Path] | None = None) -> None:
+    def add_url(
+        path: str,
+        source_paths: list[Path] | None = None,
+        image_url: str | None = None,
+    ) -> None:
         url = ElementTree.SubElement(root, "url")
         ElementTree.SubElement(url, "loc").text = f"{site}{path}"
         lastmod = _latest_lastmod(source_paths or [])
         if lastmod:
             ElementTree.SubElement(url, "lastmod").text = lastmod
+        if image_url:
+            image = ElementTree.SubElement(url, "image:image")
+            ElementTree.SubElement(image, "image:loc").text = f"{site}{image_url}"
 
     add_url("/")
     add_url("/collections")
+    add_url("/join")
 
     registry_path = config.IMAGES_DIR / ".curation" / "collections.json"
     registry_mtime = [registry_path] if registry_path.is_file() else []
@@ -75,10 +88,14 @@ async def sitemap_xml():
                 member_paths.extend(_artwork_paths(name))
         add_url(f"/collections/{quote(slug, safe='')}", member_paths)
 
-    for item in sidecars.get_artwork_files(status_filter="approved"):
+    for item in media.list_artworks(status_filter="approved"):
         name = item.get("name", "")
         if isinstance(name, str) and name:
-            add_url(f"/artwork/{quote(name, safe='')}", _artwork_paths(name))
+            add_url(
+                f"/artwork/{quote(name, safe='')}",
+                _artwork_paths(name),
+                image_url=item.get("url"),
+            )
 
     xml = ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
     return Response(content=xml, media_type="application/xml")
@@ -115,7 +132,7 @@ def _latest_lastmod(paths: list[Path]) -> str | None:
 async def collections_index(request: Request):
     """Top-level collections grid."""
     collections = [
-        {**entry, "cover_url": curation.collection_cover_url(entry)}
+        {**entry, **curation.collection_cover(entry)}
         for entry in curation.top_level_collections()
     ]
     context = seo.build_context(
@@ -207,6 +224,7 @@ async def artwork_detail(request: Request, image_filename: str):
         "collection": metadata.get("collection", ""),
         "image_url": image_url,
         "display_url": media.derivative_url(filename, config.DISPLAY_WIDTH),
+        "srcset": media.derivative_srcset(filename),
     }
 
     # A visitor who arrived from a collection page (?from=<slug>) keeps that
@@ -325,3 +343,46 @@ async def read_root(request: Request):
         )
     )
     return config.templates.TemplateResponse(request, "index.html", context)
+
+
+def _join_feature() -> dict[str, Any] | None:
+    """Approved artwork shown on /join: the configured one, else the first."""
+    artworks = media.list_artworks()
+    wanted = config.JOIN_FEATURE_IMAGE
+    if wanted:
+        for artwork in artworks:
+            if artwork["name"] == wanted:
+                return artwork
+        logger.warning(
+            "JOIN_FEATURE_IMAGE %r is not an approved artwork; using the first",
+            wanted,
+        )
+    return artworks[0] if artworks else None
+
+
+@router.get("/join", response_class=HTMLResponse)
+async def join(request: Request):
+    """Membership and support page ("Join the Collective")."""
+    context = {
+        "request": request,
+        "gallery_title": config.GALLERY_TITLE,
+        "fire_opal_url": config.FIRE_OPAL_PAYLINK_URL,
+        "support_links": config.SUPPORT_LINKS,
+        "feature": _join_feature(),
+    }
+    context.update(
+        seo.build_context(
+            request,
+            title=f"Join the Collective | {config.GALLERY_TITLE}",
+            description=(
+                "Fire Opal is the founding lifetime membership of the Artazzen "
+                "Collective, which is building artist galleries, per-use "
+                "licensing and hand-minted NFTs."
+            ),
+            breadcrumbs=[
+                {"name": "Gallery", "path": "/"},
+                {"name": "Join the Collective", "path": "/join"},
+            ],
+        )
+    )
+    return config.templates.TemplateResponse(request, "join.html", context)
