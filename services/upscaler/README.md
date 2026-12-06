@@ -43,9 +43,10 @@ Job types:
 
 Every master is a PNG tagged at `UPSCALER_PRINT_DPI` (300) with the source's
 ICC profile when that is an RGB profile. A CMYK or grey profile is left off,
-because the master's pixels are RGB; the job page warns about it (issue #284). Prepare refuses a tile job when no repeat is found, and any job
-whose Replicate input exceeds `UPSCALER_REPLICATE_MAX_INPUT_MP`. A
-seamless-pattern job on an image whose edges do not wrap gets a warning.
+because the master's pixels are RGB; the job page warns about it (issue #284).
+Prepare refuses a tile job when no repeat is found, and any job whose
+Replicate input exceeds `UPSCALER_REPLICATE_MAX_INPUT_MP`. A seamless-pattern
+job on an image whose edges do not wrap gets a warning.
 
 Estimates: seconds per input megapixel × `UPSCALER_PRICE_PER_SECOND`. The rate
 is `UPSCALER_SECONDS_PER_MP` until a job finishes, then the median of finished
