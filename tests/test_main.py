@@ -7,6 +7,7 @@ import re
 import threading
 import time
 from contextlib import suppress
+from html import unescape
 from pathlib import Path
 from urllib.parse import quote, urlparse
 from xml.etree import ElementTree
@@ -4660,6 +4661,50 @@ def test_join_page_with_paylink_and_support_links(client: TestClient, monkeypatc
     assert "Membership opens soon." not in response.text
     assert 'href="https://buymeacoffee.example/a"' in response.text
     assert "Buy Me a Coffee" in response.text
+
+
+_JOIN_DRAFT_COPY = (
+    "DRAFT COPY",
+    "your name on the Collective",
+    "Member pricing or first refusal",
+    "Behind-the-scenes notes",
+    "Members-only updates",
+    "One-time payment of",
+    "Early-access pricing is available",
+    "first N members",
+    "TODO",
+)
+
+
+@pytest.mark.parametrize("paylink", ["", "https://pay.example/fo"])
+def test_join_page_has_no_placeholder_copy(tmp_path, monkeypatch, paylink):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "a.jpg", title="First Work")
+    monkeypatch.setattr(config, "FIRE_OPAL_PAYLINK_URL", paylink)
+    monkeypatch.setattr(
+        config,
+        "SUPPORT_LINKS",
+        [{"label": "Buy Me a Coffee", "url": "https://buymeacoffee.example/a"}],
+    )
+    with TestClient(app) as c:
+        response = c.get("/join")
+    assert response.status_code == 200
+    for draft in _JOIN_DRAFT_COPY:
+        assert draft not in response.text
+    main = re.search(r'<main class="join-page">(.*?)</main>', response.text, re.DOTALL)
+    assert main is not None
+    visible = unescape(re.sub(r"<[^>]+>", " ", main.group(1)))
+    assert "Founding members are first in line for" in visible
+    assert "[" not in visible
+    assert "]" not in visible
+    description = re.search(
+        r'<meta name="description" content="([^"]*)"', response.text
+    )
+    assert description is not None
+    assert "[" not in description.group(1)
+    assert "]" not in description.group(1)
+    assert description.group(1).endswith(".")
+    assert ("Checkout is handled securely" in visible) is bool(paylink)
 
 
 def test_collection_cards_offer_a_larger_cover(tmp_path, monkeypatch):
