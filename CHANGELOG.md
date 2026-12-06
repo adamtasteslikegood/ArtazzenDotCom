@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-06
+
 ### Added
 
 - `/sitemap.xml` lists each approved artwork's image: its `<url>` entry now
@@ -13,16 +15,24 @@ All notable changes to this project will be documented in this file.
   every public page and listed in the sitemap. It offers the early-access Fire
   Opal lifetime membership through a hosted pay link (`FIRE_OPAL_PAYLINK_URL`)
   and, optionally, sponsorship links on other platforms (`SUPPORT_LINKS`).
+  The page presents Fire Opal as the founding membership of an artist
+  collective and lists what founding members are first in line for (their own
+  gallery, hand-minted NFTs on the XRP Ledger, per-use licensing), and says
+  that none of it is open yet.
   Without a pay link the page says membership opens soon. Only `https://`
   URLs are accepted. An approved artwork is shown beside the offer:
   `JOIN_FEATURE_IMAGE` names it, and the gallery's first artwork is used when
   that is unset or is not an approved image.
 - Upscaler service in `services/upscaler/`, deployed as its own Railway
-  service. This first part imports copies into the `wrapped-stand` bucket from
-  the gallery, a browser upload or a server path, and lists them in a
-  Library. Importing never processes anything; upscaling jobs come in a later
-  change. The gallery admin links to it when `UPSCALER_URL` is set, and the
-  gallery itself does no upscaling.
+  service. It imports copies into the `wrapped-stand` bucket from the gallery,
+  a browser upload or a server path, and lists them in a Library. Importing
+  never processes anything. From the Library a copy can be prepared as a
+  print master, a seamless pattern or a seamless tile cut from a pattern; the
+  job page shows the sizes, a time and cost estimate, and sends nothing to
+  Replicate until "Start upscale". Jobs run Real-ESRGAN on Replicate in tiles
+  and produce a PNG master tagged at 300 DPI. The gallery admin links to the
+  service when `UPSCALER_URL` is set, and the gallery itself does no
+  upscaling. Configuration is in `services/upscaler/README.md`.
 - Enlarged view on the artwork page: clicking the image opens it full-window
   instead of opening the original in a new tab. "Full size" (or a click on the
   image) then loads the original and shows it at its real size; the original
@@ -60,6 +70,9 @@ All notable changes to this project will be documented in this file.
   option wins over its environment variable), and `--from-archive` to make a
   running environment download and unpack its seed archive again. It refuses
   an empty environment, project or service name.
+- Feature brief for AI prompt guidance on the admin settings page
+  (`docs/superpowers/specs/2026-11-22-ai-prompt-guidance-brief.md`). Nothing
+  in it is built yet.
 
 ### Changed
 
@@ -93,6 +106,12 @@ All notable changes to this project will be documented in this file.
   - Collection cards are two to a row, level with each other, with a wider
     crop. Their covers load a larger image on wide screens, so they
     stay sharp at the new size.
+- Dependencies: Pillow 13.0.0 in the gallery and in the upscaler service
+  (was 12.3.0), FastAPI 0.165.0 (was 0.142.2), Starlette 1.10.0 (was 1.7.0),
+  Pydantic 2.14.4, httpx 0.29.0, and routine updates to the other pinned
+  packages.
+- CI runs the upscaler service's tests and includes the service in the
+  Bandit scan.
 
 ### Fixed
 
@@ -125,6 +144,9 @@ All notable changes to this project will be documented in this file.
   the old image's title, caption and tags onto the replacement's sidecar.
 - A review page AI button no longer clears its field when the AI returns
   nothing for it: the request reports an error and the field keeps its value.
+- Deleting an image while the watcher is writing its AI metadata no longer
+  leaves an orphaned sidecar behind: the image and its sidecar move to the
+  trash together, after the write.
 
 ## [0.4.0] - 2026-10-11
 
