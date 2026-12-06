@@ -107,6 +107,24 @@ All notable changes to this project will be documented in this file.
 - After a save, the admin AI settings form shows the token limit and effort
   the server stored. Saving with the token field empty keeps the saved limit,
   and the field used to stay blank.
+- Admin AI regeneration no longer runs the OpenAI request on the event loop,
+  so the rest of the site keeps serving while it waits. Its write merges into
+  the current sidecar, so edits saved meanwhile are kept, and it is refused
+  while the watcher or another regeneration is sending the same image (#249).
+- Opening an image's review page no longer sends an AI request when a field
+  is empty. The watcher fills empty fields within its retry limit, and the
+  page's AI buttons regenerate a field on request (#250).
+- The OpenAI timeout now grows with the reasoning effort and token limit,
+  from `OPENAI_TIMEOUT_SECONDS` up to 300 s (a higher base is kept). A timeout is recorded as
+  `error_timeout`, and after a timeout or an incomplete reply the watcher does
+  not retry an image until the model, effort or token limit changes; a change
+  grants a fresh retry budget (#251).
+  Sidecars record those settings in `ai_details.request_settings`.
+- The watcher drops an AI result when the image file was replaced or deleted
+  while the request ran, as admin regeneration already did. It used to write
+  the old image's title, caption and tags onto the replacement's sidecar.
+- A review page AI button no longer clears its field when the AI returns
+  nothing for it: the request reports an error and the field keeps its value.
 
 ## [0.4.0] - 2026-10-11
 
