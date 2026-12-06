@@ -4612,6 +4612,7 @@ def test_join_page_has_no_placeholder_copy(tmp_path, monkeypatch, paylink):
     )
     assert description is not None
     assert "[" not in description.group(1)
+    assert "]" not in description.group(1)
     assert description.group(1).endswith(".")
     assert ("Checkout is handled securely" in visible) is bool(paylink)
 
