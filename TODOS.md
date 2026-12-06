@@ -2,9 +2,10 @@
 
 ## Open
 
-- **Replace `railway.json` before 2026-12-01.** Railway stops reading Config as
-  Code files on that date, and with it the pull-request-only start command
-  that seeds preview images. `scripts/seed_images.py start` already copies
+- **Replace `railway.json` before 2027-01-01.** Railway stops reading Config as
+  Code files on that date (the hard cutoff in its docs; this file used to say
+  2026-12-01), and with it the pull-request-only start command that seeds
+  preview images. `scripts/seed_images.py start` already copies
   nothing outside a `-pr-<number>` environment, so either of these keeps
   seeding automatic: (a) change the `Procfile` web line to
   `python scripts/seed_images.py start` and give the script the uvicorn
@@ -17,11 +18,6 @@
   Trigger: web egress from Railway above 10 GB/month after the image caching
   and thumbnail work. Until then pre-generated WebP derivatives and edge
   caching are enough. See the 2026-10-09 engineering review (decision D7).
-- **Replace the placeholder copy on `/join`.** High, content. Four benefit
-  lines and the terms line still carry bracketed drafts (`[price]`,
-  `[Members-only updates]`, and so on) in `templates/join.html`. Needs the
-  real benefits, price and early-access terms before the page is promoted.
-  From the 2026-11-22 design QA.
 - **Make breadcrumb links easier to tap on a phone.** Medium, interaction.
   They are 18px tall; DESIGN.md asks for 44px touch targets. Taller links
   make a wrapped three-line trail much taller, so the layout needs a decision.
@@ -33,3 +29,7 @@
 - **Theme the keyboard focus ring.** Polish. It is the browser default.
 
 ## Completed
+
+- **Replace the placeholder copy on `/join`.** Done on 2026-12-06: the
+  bracketed drafts in `templates/join.html` were replaced with the membership
+  copy, and a test fails if a bracketed placeholder comes back.

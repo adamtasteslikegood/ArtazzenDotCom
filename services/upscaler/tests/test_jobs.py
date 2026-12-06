@@ -170,6 +170,27 @@ def test_print_job_runs_and_keeps_icc_at_300_dpi(client, storage, fake_replicate
     assert resp.status_code == 307 and "X-Amz-Signature" in resp.headers["location"]
 
 
+def test_cmyk_profile_is_not_copied_to_the_rgb_master(client, storage):
+    # Only the header's colour space field (bytes 16-20) matters here.
+    cmyk_icc = b"\0" * 16 + b"CMYK" + b"\0" * 108
+    buf = io.BytesIO()
+    Image.new("CMYK", (40, 30), (0, 120, 200, 10)).save(
+        buf, format="JPEG", icc_profile=cmyk_icc, quality=95
+    )
+    job_id = prepare(client, upload(client, buf.getvalue(), name="press.jpg"))
+    staged = get_job(storage, job_id)
+    assert staged["source"]["icc"] is True
+    assert staged["source"]["icc_rgb"] is False
+    assert any("not an RGB profile" in w for w in staged["warnings"])
+    assert "left off the master" in client.get(f"/jobs/{job_id}").text
+    client.post(f"/jobs/{job_id}/confirm")
+    job = wait_for(client, job_id)
+    assert job["state"] == "done", job["error"]
+    master = master_image(storage, job)
+    assert master.mode == "RGB"
+    assert "icc_profile" not in master.info
+
+
 def test_done_is_durable_before_staging_cleanup(client, storage, monkeypatch):
     states_at_delete = []
     original_delete = storage.delete
@@ -563,6 +584,38 @@ def test_cancel_during_create_cancels_the_new_prediction(
     assert not job.get("prediction")
 
 
+def test_cancel_stops_a_prediction_saved_after_its_read(
+    client, storage, fake_replicate
+):
+    fake_replicate.polls_before_done = 10_000
+    job_id = prepare(client, upload(client, png(gradient())))
+    gate = _hold_create(client)
+    client.post(f"/jobs/{job_id}/confirm")
+    _wait_state(storage, job_id, "running", prediction={})
+    runner = client.app.state.runner
+    original = runner._fresh
+
+    async def read_then_let_create_finish(wanted):
+        # The cancel reads the job while the create call is in flight; the
+        # prediction is saved before the cancel writes its final state.
+        runner._fresh = original
+        snapshot = await original(wanted)
+        gate.set()
+        while not ((await original(wanted)).get("prediction") or {}).get("cancel_url"):
+            await asyncio.sleep(0.01)
+        return snapshot
+
+    runner._fresh = read_then_let_create_finish
+    client.post(f"/jobs/{job_id}/cancel")
+    job = get_job(storage, job_id)
+    assert job["state"] == "cancelled"
+    assert job["provider_cancel_pending"] is True
+    job = _wait_job(storage, job_id, lambda j: not j.get("provider_cancel_pending"))
+    assert job["state"] == "cancelled"
+    assert fake_replicate.predictions["p1"]["status"] == "canceled"
+    assert fake_replicate.created == 1
+
+
 def _wait_job(storage, job_id, check, timeout=5):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -714,6 +767,31 @@ def test_failed_automatic_cancel_is_persisted_and_retried(
     assert final["state"] == "error"
     assert final["cancel_pending"] is None
     assert final["error"] == "poll connection failed"
+
+
+def test_pending_automatic_cancel_ends_when_the_prediction_has_ended(
+    client, storage, fake_replicate
+):
+    runner = client.app.state.runner
+    working_poll = runner.replicate.get
+
+    async def failed_poll(_url):
+        raise ReplicateError("poll connection failed")
+
+    runner.replicate.get = failed_poll
+    fake_replicate.cancel_status = 503
+    job_id = prepare(client, upload(client, png(gradient())))
+    client.post(f"/jobs/{job_id}/confirm")
+    _wait_job(storage, job_id, lambda j: j.get("cancel_pending"))
+
+    # The cancel keeps failing, but the prediction finished by itself.
+    fake_replicate.polls_before_done = 0
+    runner.replicate.get = working_poll
+    final = wait_for(client, job_id, timeout=5)
+    assert final["state"] == "error"
+    assert final["cancel_pending"] is None
+    assert final["error"] == "poll connection failed"
+    assert fake_replicate.predictions["p1"]["status"] != "canceled"
 
 
 def test_postprocessing_error_does_not_cancel_succeeded_prediction(

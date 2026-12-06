@@ -258,6 +258,16 @@ def _png(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
+def _icc_fits(icc: bytes, mode: str) -> bool:
+    """Whether an ICC profile describes the colour space of image ``mode``."""
+    space = icc[16:20]  # the profile header's data colour space signature
+    if mode in ("RGB", "RGBA"):
+        return space == b"RGB "
+    if mode == "L":
+        return space == b"GRAY"
+    return False
+
+
 def _jpeg(img: Image.Image) -> bytes:
     buf = io.BytesIO()
     img.convert("RGB").save(buf, format="JPEG", quality=88)
@@ -319,7 +329,15 @@ def prepare(
             img.load()
             fmt = img.format or ""
             dpi = img.info.get("dpi", (0, 0))[0]
-            icc = bool(img.info.get("icc_profile"))
+            profile = img.info.get("icc_profile") or b""
+            icc = bool(profile)
+            icc_rgb = _icc_fits(profile, "RGB")
+            if icc and not icc_rgb:
+                warnings.append(
+                    "The source's ICC profile is not an RGB profile. Its pixels "
+                    "are converted to RGB without colour management, and the "
+                    "profile is left off the master."
+                )
             # The model may honour EXIF orientation and return a rotated
             # result whose size no longer matches; send upright pixels.
             rotated = img.getexif().get(_EXIF_ORIENTATION, 1) not in (0, 1)
@@ -423,6 +441,7 @@ def prepare(
             "format": fmt,
             "dpi_tag": round(float(dpi)) if dpi else 0,
             "icc": icc,
+            "icc_rgb": icc_rgb,
             "exif_rotated": rotated,
         },
         "seams": {
@@ -525,12 +544,15 @@ def postprocess(
             Image.MAX_IMAGE_PIXELS = previous_limit
     if master.mode not in ("RGB", "RGBA", "L"):
         master = master.convert("RGB")
+    # A CMYK or grey profile on RGB pixels would make colour-managed tools
+    # misread the master, so copy the source's profile only when it fits.
+    # Always passed: Pillow would otherwise write whatever profile the
+    # provider's output carried.
     save_kwargs: dict[str, Any] = {
         "format": "PNG",
         "dpi": (settings.print_dpi, settings.print_dpi),
+        "icc_profile": icc if icc and _icc_fits(icc, master.mode) else None,
     }
-    if icc:
-        save_kwargs["icc_profile"] = icc
     with tempfile.TemporaryDirectory() as tmp:
         master_path = Path(tmp) / "master.png"
         master.save(master_path, **save_kwargs)
@@ -668,6 +690,19 @@ class JobRunner:
             )
         except JobFinished as exc:
             raise JobError(str(exc)) from None
+        if (
+            state != "postprocessing"
+            and not cancel_url
+            and (job.get("prediction") or {}).get("cancel_url")
+        ):
+            # The prediction was saved between the read above and the
+            # cancelled write, so nothing has asked Replicate to stop it and
+            # the create handler will not: its save succeeded. Record it;
+            # _run and resume() keep trying until Replicate accepts the cancel.
+            job = await self._io(
+                save_final_metadata, self.storage, job, provider_cancel_pending=True
+            )
+            self._retry_later(job["id"])
         task = self._tasks.get(job["id"])
         # An empty prediction means the create call is in flight. Aborting it
         # could leave a prediction Replicate already accepted with nobody to
@@ -819,9 +854,23 @@ class JobRunner:
     async def _execute(self, job: dict[str, Any]) -> None:
         pending = job.get("cancel_pending")
         if pending:
-            cancel_url = (job.get("prediction") or {}).get("cancel_url")
+            prediction = job.get("prediction") or {}
+            cancel_url = prediction.get("cancel_url")
             if cancel_url:
-                await self.replicate.cancel(cancel_url)
+                try:
+                    await self.replicate.cancel(cancel_url)
+                except ReplicateError:
+                    # A prediction that has ended by itself needs no cancel,
+                    # and Replicate may refuse one: record the pending result
+                    # instead of retrying for ever.
+                    try:
+                        current = await self.replicate.get(
+                            prediction.get("get_url", "")
+                        )
+                    except ReplicateError:
+                        current = {}
+                    if current.get("status") not in TERMINAL:
+                        raise
             await self._io(
                 set_state,
                 self.storage,
