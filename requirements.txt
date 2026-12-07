@@ -6,7 +6,7 @@ bandit==1.9.4
 black==26.10.1
 certifi==2026.11.20
 click==8.5.1
-coverage==7.17.3
+coverage==7.18.0
 dnspython==2.9.2
 email-validator==2.4.0
 fastapi==0.165.0
