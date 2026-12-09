@@ -80,14 +80,9 @@ def derivative_path(filename: str, width: int) -> Path:
 
 def _derived_path(name: str) -> Path:
     directory = config.IMAGES_DIR / DERIVED_DIRNAME
-    path = directory / name
-    if (
-        not sidecars._sanitize_filename(name)
-        or directory.is_symlink()
-        or path.is_symlink()
-    ):
+    if directory.is_symlink():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-    return path
+    return sidecars._storage_file(directory, name)
 
 
 def _versioned(prefix: str, path: Path, relative: str) -> str:

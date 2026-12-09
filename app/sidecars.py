@@ -162,15 +162,24 @@ def _sanitize_filename(filename: str | None) -> str:
 
 def _resolve_image_path(filename: str) -> Path:
     """Return a normalized image path contained beneath ``IMAGES_DIR``."""
+    return _storage_file(config.IMAGES_DIR, filename)
+
+
+def _storage_file(directory: Path, filename: str) -> Path:
     safe_name = _sanitize_filename(filename)
-    if not safe_name or (config.IMAGES_DIR / safe_name).is_symlink():
+    if not safe_name:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Image not found"
         )
 
-    root_path = os.path.realpath(os.fspath(config.IMAGES_DIR))
-    full_path = os.path.realpath(os.path.join(root_path, safe_name))
-    if not full_path.startswith(root_path + os.sep):
+    root_path = os.path.realpath(os.fspath(directory))
+    expected = os.path.join(root_path, safe_name)
+    full_path = os.path.realpath(expected)
+    if (
+        not full_path.startswith(root_path + os.sep)
+        or full_path != expected
+        or os.path.islink(full_path)
+    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Image not found"
         )
