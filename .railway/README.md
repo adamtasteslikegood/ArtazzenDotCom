@@ -56,6 +56,13 @@ Before the first plan:
    `pr-preview-base-env` to the link from `python scripts/seed_images.py link`.
    Leave it unsealed: sealed variables are not copied into pull-request
    environments.
+3. Check the secret values on `pr-preview-base-env` (`ADMIN_PASSWORD`,
+   `AWS_*`, `OPENAI_API_KEY`, `MY_OPENAI_API_KEY`). Every pull-request
+   environment copies them and runs that branch's code with them, so they
+   should be preview values (a shared test admin password, a limited or unset
+   OpenAI key, bucket keys that cannot touch production data), not
+   production's. This file does not set or copy any value: `preserve()` keeps
+   whatever the environment already holds.
 
 Then, from the repository root, with the Railway CLI logged in:
 
