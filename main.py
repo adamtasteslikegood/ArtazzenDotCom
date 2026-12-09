@@ -96,12 +96,6 @@ from app.sidecars import (  # noqa: F401
     _write_sidecar,
     get_artwork_files,
 )
-from app.watcher import (  # noqa: F401
-    _refresh_pending_files,
-    _watch_image_directory,
-    get_pending_files,
-    new_files_detected,
-    refresh_pending_files,
-)
+from app.watcher import get_pending_files  # noqa: F401
 
 app = create_app()
