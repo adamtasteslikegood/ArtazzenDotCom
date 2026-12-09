@@ -86,7 +86,6 @@ from app.sidecars import (  # noqa: F401
     _atomic_write_json,
     _coerce_bool,
     _ensure_sidecar,
-    _extract_exif_metadata,
     _load_metadata,
     _load_schema,
     _resolve_image_path,

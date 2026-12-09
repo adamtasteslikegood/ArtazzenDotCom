@@ -4332,7 +4332,7 @@ def test_derivatives_backfilled_for_images_built_before_new_sizes(
     # a source narrower than it.
     media.derivative_path("wide.jpg", 2560).unlink()
     media.derivative_path("mid.jpg", 1600).unlink()
-    media._no_large_derivative.clear()
+    media._read_build.cache_clear()
 
     assert media.ensure_derivatives(image_root / "wide.jpg") is True
     assert _derived_size("wide.jpg", 2560) == (2560, 1280)
@@ -4340,7 +4340,7 @@ def test_derivatives_backfilled_for_images_built_before_new_sizes(
     assert _derived_size("mid.jpg", 1600) == (1000, 500)
 
     # After a restart a narrow source is checked once, not rebuilt.
-    media._no_large_derivative.clear()
+    media._read_build.cache_clear()
     before = media.derivative_path("mid.jpg", 480).stat().st_mtime_ns
     assert media.ensure_derivatives(image_root / "mid.jpg") is False
     assert media.derivative_path("mid.jpg", 480).stat().st_mtime_ns == before
