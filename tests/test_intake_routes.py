@@ -2,6 +2,7 @@
 
 import io
 import os
+import secrets
 import threading
 
 import pytest
@@ -23,7 +24,8 @@ from app import (
 @pytest.fixture
 def admin(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "IMAGES_DIR", tmp_path)
-    monkeypatch.setenv("ADMIN_PASSWORD", "local-test")
+    password = secrets.token_urlsafe()
+    monkeypatch.setenv("ADMIN_PASSWORD", password)
     monkeypatch.setattr(config, "IMPORT_ROOT", tmp_path / "imports")
     app = FastAPI()
     app.include_router(routes_admin.router)
@@ -46,7 +48,7 @@ def admin(monkeypatch, tmp_path):
     monkeypatch.setattr(watcher, "reconcile", reconcile, raising=False)
     monkeypatch.setattr(watcher, "get_pending_files", pending)
     with TestClient(app) as client:
-        client.auth = ("admin", "local-test")
+        client.auth = ("admin", password)
         yield client, events
 
 
@@ -61,7 +63,12 @@ def test_reconcile_is_explicit_authenticated_action(admin):
     assert "/admin/reconcile" in page.text
     assert events == []
     assert client.get("/admin/reconcile").status_code == 405
-    assert client.post("/admin/reconcile", auth=("admin", "wrong")).status_code == 401
+    assert (
+        client.post(
+            "/admin/reconcile", auth=("admin", secrets.token_urlsafe())
+        ).status_code
+        == 401
+    )
     assert events == []
     assert client.post("/admin/reconcile").status_code == 202
     assert events == ["reconcile"]
