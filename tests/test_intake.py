@@ -85,3 +85,21 @@ async def test_reconcile_out_of_band_files_and_restart(tmp_path, monkeypatch):
         assert json.loads(sidecar.read_text()) == data
     finally:
         await restarted.close()
+
+
+async def test_automatic_work_resumes_after_interactive_claim(tmp_path, monkeypatch):
+    path = tmp_path / "busy.png"
+    Image.new("RGB", (32, 24)).save(path)
+    monkeypatch.setattr(config, "IMAGES_DIR", tmp_path)
+    monkeypatch.setattr(ai_metadata, "_get_openai_api_key", lambda: None)
+    intake = watcher.Intake()
+    try:
+        with ai_metadata._claim_request(path):
+            await intake.start()
+            await intake.idle()
+            assert not path.with_suffix(".json").exists()
+        await asyncio.sleep(0)
+        await intake.idle()
+        assert path.with_suffix(".json").is_file()
+    finally:
+        await intake.close()

@@ -3669,7 +3669,15 @@ async def test_failed_image_gets_only_its_bounded_retry_without_directory_scan(
 ):
     image_root = _make_curation_root(tmp_path, monkeypatch)
     _add_real_image(image_root, "stuck.jpg", status="pending", size=(16, 16))
-    _add_real_image(image_root, "done.jpg", status="approved", size=(16, 16))
+    _add_real_image(
+        image_root,
+        "done.jpg",
+        status="approved",
+        description="Already described",
+        caption="Complete",
+        tags=["complete"],
+        size=(16, 16),
+    )
     monkeypatch.setattr(gallery_app.config, "AI_MAX_RETRIES", 1)
     monkeypatch.setattr(gallery_app.config, "AI_RETRY_DELAY_SECONDS", 0.1)
     monkeypatch.setattr(
@@ -3771,7 +3779,9 @@ def test_watcher_persists_unexpected_processing_failure(monkeypatch, tmp_path):
     assert stored["ai_details"]["attempted_at"] > 0
 
 
-def test_watcher_retry_limit_survives_sidecar_write_failures(monkeypatch, tmp_path):
+async def test_watcher_retry_limit_survives_sidecar_write_failures(
+    monkeypatch, tmp_path
+):
     """A failed sidecar write must not turn every event into a first attempt."""
     image_root = tmp_path / "images"
     image_root.mkdir()
@@ -3792,7 +3802,7 @@ def test_watcher_retry_limit_survives_sidecar_write_failures(monkeypatch, tmp_pa
             "details": {"status": "error_http", "attempted_at": time.time()},
         }
 
-    def failing_persist(_path, _metadata, _applied_fields):
+    def failing_persist(*_args, **_kwargs):
         raise OSError("temporary sidecar write failure")
 
     monkeypatch.setattr(
@@ -3802,31 +3812,20 @@ def test_watcher_retry_limit_survives_sidecar_write_failures(monkeypatch, tmp_pa
         gallery_app.ai_metadata, "_persist_populated_fields", failing_persist
     )
 
-    gallery_app.watcher._process_file(image_path.name)
-    assert len(calls) == 1
-
-    key = str(image_path)
-    signature, retries, attempted_at = gallery_app.ai_metadata._auto_retries[key]
-    assert retries == 0
-    gallery_app.ai_metadata._auto_retries[key] = (
-        signature,
-        retries,
-        attempted_at - gallery_app.config.AI_RETRY_DELAY_SECONDS - 1,
-    )
-
-    gallery_app.watcher._process_file(image_path.name)
-    assert len(calls) == 2
-
-    signature, retries, attempted_at = gallery_app.ai_metadata._auto_retries[key]
-    assert retries == 1
-    gallery_app.ai_metadata._auto_retries[key] = (
-        signature,
-        retries,
-        attempted_at - gallery_app.config.AI_RETRY_DELAY_SECONDS - 1,
-    )
-
-    gallery_app.watcher._process_file(image_path.name)
-    assert len(calls) == 2
+    async with _running_intake() as intake:
+        await intake.idle()
+        assert len(calls) == 1
+        key = gallery_app.ai_metadata._retry_key(image_path)
+        assert gallery_app.ai_metadata._auto_retries[key][1] == 0
+        _age_auto_retry_state(image_path)
+        await intake.changed(image_path.name)
+        await intake.idle()
+        assert len(calls) == 2
+        assert gallery_app.ai_metadata._auto_retries[key][1] == 1
+        _age_auto_retry_state(image_path)
+        await intake.changed(image_path.name)
+        await intake.idle()
+        assert len(calls) == 2
 
 
 def test_watcher_retries_immediately_when_api_key_becomes_available(

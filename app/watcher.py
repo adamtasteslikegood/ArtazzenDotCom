@@ -123,7 +123,9 @@ class Intake:
     def _retry(self, name: str) -> None:
         if self._closed:
             return
-        self._retries.pop(name, None)
+        timer = self._retries.pop(name, None)
+        if timer:
+            timer.cancel()
         self._queue[name] = None
         self._wake()
 
@@ -163,7 +165,9 @@ class Intake:
                 if delay == "busy":
                     wake = partial(self._released, loop, name)
                     await asyncio.to_thread(
-                        ai_metadata.after_current_request, config.IMAGES_DIR / name, wake
+                        ai_metadata.after_current_request,
+                        config.IMAGES_DIR / name,
+                        wake,
                     )
                 elif delay is not None and not self._closed:
                     self._retries[name] = loop.call_later(delay, self._retry, name)
