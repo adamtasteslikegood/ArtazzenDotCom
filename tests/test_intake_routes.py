@@ -242,3 +242,129 @@ def test_paired_replacement_orders_visibility_and_purges(
     else:
         assert (b"previous bytes", True) not in observed
         assert purges == []
+
+
+@pytest.mark.parametrize("failure", ["draft.png", "draft.json", None])
+@pytest.mark.parametrize("final_status", ["approved", "pending"])
+def test_approved_pair_publication_is_guarded_and_rolls_back(
+    admin, tmp_path, monkeypatch, failure, final_status
+):
+    client, events = admin
+    image = tmp_path / "draft.png"
+    sidecar = tmp_path / "draft.json"
+    old = b'{"title":"original","status":"approved"}'
+    new = f'{{"title":"incoming","status":"{final_status}"}}'.encode()
+    image.write_bytes(b"original")
+    sidecar.write_bytes(old)
+    replace = os.replace
+    observed = []
+    failed = False
+
+    def publish(src, dst):
+        nonlocal failed
+        if not failed and dst in (sidecar, image) and dst.name == failure:
+            failed = True
+            raise OSError("interrupted publication")
+        replace(src, dst)
+        if image.exists() and media._is_approved(image.name):
+            observed.append((image.read_bytes(), sidecar.read_bytes()))
+
+    monkeypatch.setattr(routes_admin.os, "replace", publish)
+    data = client.post(
+        "/admin/upload?force=true",
+        files=[
+            ("files", ("draft.png", b"incoming")),
+            ("files", ("draft.json", new)),
+        ],
+    ).json()
+    assert (b"incoming", old) not in observed
+    assert (b"original", new) not in observed
+    if failure:
+        assert data["saved"] == []
+        assert set(data["skipped"]) == {image.name, sidecar.name}
+        assert (image.read_bytes(), sidecar.read_bytes()) == (b"original", old)
+        assert not events
+    else:
+        assert set(data["saved"]) == {image.name, sidecar.name}
+        assert (image.read_bytes(), sidecar.read_bytes()) == (b"incoming", new)
+        assert events == [{image.name}]
+
+
+def test_multi_image_replacement_restores_unsupplied_sidecar_last(
+    admin, tmp_path, monkeypatch
+):
+    client, events = admin
+    names = ["study.jpg", "study.png"]
+    for name in names:
+        (tmp_path / name).write_bytes(b"old")
+    sidecar = tmp_path / "study.json"
+    old = b'{"status":"approved","artist":"original"}'
+    sidecar.write_bytes(old)
+    replace = os.replace
+
+    def checked(src, dst):
+        replace(src, dst)
+        if dst.name in names and dst.parent == tmp_path:
+            assert not media._is_approved(dst.name)
+
+    monkeypatch.setattr(routes_admin.os, "replace", checked)
+    result = client.post(
+        "/admin/upload?force=true", files=[("files", (name, b"new")) for name in names]
+    ).json()
+    assert set(result["saved"]) == set(names)
+    assert sidecar.read_bytes() == old
+    assert events == [set(names)]
+
+
+@pytest.mark.parametrize("status", ["approved", "pending", None])
+def test_image_only_replacement_preserves_existing_review_state(
+    admin, tmp_path, status
+):
+    client, events = admin
+    image = tmp_path / "solo.jpg"
+    image.write_bytes(b"old")
+    sidecar = image.with_suffix(".json")
+    if status:
+        sidecar.write_text(f'{{"status":"{status}","artist":"previous"}}')
+    original = sidecar.read_bytes() if sidecar.exists() else None
+    assert client.post(
+        "/admin/upload?force=true", files={"files": (image.name, b"new")}
+    ).json()["saved"] == [image.name]
+    assert image.read_bytes() == b"new"
+    assert (sidecar.read_bytes() if sidecar.exists() else None) == original
+    assert media._is_approved(image.name) == (status == "approved")
+    assert events == [{image.name}]
+
+
+def test_failed_rollback_does_not_restore_approval(admin, tmp_path, monkeypatch):
+    client, events = admin
+    image = tmp_path / "draft.png"
+    image.write_bytes(b"old bytes")
+    sidecar = image.with_suffix(".json")
+    sidecar.write_text('{"title":"old","status":"approved"}')
+    purges = []
+    monkeypatch.setattr(media, "purge_public", purges.append)
+    replace = os.replace
+
+    def fail(src, dst):
+        if dst == sidecar or (
+            dst == image and src.parent.name.startswith(".intake-recovery-")
+        ):
+            raise OSError("unavailable")
+        replace(src, dst)
+
+    monkeypatch.setattr(routes_admin.os, "replace", fail)
+    data = client.post(
+        "/admin/upload?force=true",
+        files=[
+            ("files", (image.name, b"new bytes")),
+            ("files", (sidecar.name, b'{"title":"new","status":"approved"}')),
+        ],
+    ).json()
+    assert data["saved"] == []
+    assert not media._is_approved(image.name)
+    (backup,) = tmp_path.glob(".intake-recovery-*")
+    assert (backup / image.name).read_bytes() == b"old bytes"
+    assert sidecars._read_sidecar(backup / sidecar.name)["title"] == "old"
+    assert events == [{image.name}]
+    assert purges == [image.name]

@@ -682,6 +682,62 @@ def _sidecar_owners(stems: Collection[str]) -> dict[str, set[str]]:
     return owners
 
 
+class _RollbackFailed(OSError):
+    pass
+
+
+def _commit_group(group: list[tuple[Path, Path, bool | None]]) -> None:
+    if len(group) == 1:
+        target, stage, _ = group[0]
+        os.replace(stage, target)
+        return
+
+    sidecar = group[0][0].with_suffix(".json")
+    for path in {sidecar, *(target for target, _, _ in group)}:
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise OSError(f"Cannot replace non-regular file {path.name}")
+    backup = Path(tempfile.mkdtemp(dir=config.IMAGES_DIR, prefix=".intake-recovery-"))
+    previous = backup / sidecar.name
+    touched: list[Path] = []
+    keep_backup = False
+    try:
+        # Missing sidecars are private. Withhold the old metadata until
+        # either all new pixels or all restored pixels are in place.
+        final_sidecar = None
+        if sidecar.exists():
+            os.replace(sidecar, previous)
+            final_sidecar = previous
+        for target, stage, public in group:
+            if public is not None:
+                final_sidecar = stage
+                continue
+            if target.exists():
+                os.replace(target, backup / target.name)
+            touched.append(target)
+            os.replace(stage, target)
+        if final_sidecar is not None:
+            os.replace(final_sidecar, sidecar)
+    except OSError:
+        try:
+            for target in reversed(touched):
+                original = backup / target.name
+                if original.exists():
+                    os.replace(original, target)
+                else:
+                    target.unlink(missing_ok=True)
+            if previous.exists():
+                os.replace(previous, sidecar)
+        except OSError as exc:
+            keep_backup = True
+            raise _RollbackFailed(
+                f"Artwork left private; originals retained at {backup}"
+            ) from exc
+        raise
+    finally:
+        if not keep_backup:
+            shutil.rmtree(backup, ignore_errors=True)
+
+
 def _publish_ingress(sources: Sequence[UploadFile | Path], force: bool) -> _Ingress:
     result = _Ingress()
     rejected: set[str] = set()
@@ -721,7 +777,9 @@ def _publish_ingress(sources: Sequence[UploadFile | Path], force: bool) -> _Ingr
                 rejected.add(Path(name).stem)
 
         with sidecars.sidecar_mutation_lock.held():
-            owners = _sidecar_owners(sidecar_stems)
+            owners = _sidecar_owners(
+                sidecar_stems | {s for s, group in groups.items() if len(group) > 1}
+            )
             for stem, group in groups.items():
                 duplicates = set()
                 for target, stage, public in group:
@@ -751,35 +809,26 @@ def _publish_ingress(sources: Sequence[UploadFile | Path], force: bool) -> _Ingr
                     )
                     continue
 
-                # Revoke public access before replacing pixels; grant it only
-                # after all the new pixels are present. A failed publication
-                # must never continue on to a now-unsafe image or approval.
-                ordered = sorted(
-                    group,
-                    key=lambda item: (
-                        0 if item[2] is False else 2 if item[2] is True else 1
-                    ),
-                )
-                for index, (target, stage, public) in enumerate(ordered):
-                    try:
-                        purge: set[str] = set()
-                        if public is False and owners.get(stem) and target.exists():
-                            try:
+                try:
+                    purge: set[str] = set()
+                    for target, _, public in group:
+                        if public is False and owners.get(stem):
+                            with contextlib.suppress(ValueError, FileNotFoundError):
                                 if _sidecar_is_public(sidecars._read_sidecar(target)):
                                     purge = owners[stem]
-                            except (ValueError, FileNotFoundError):
-                                pass
-                        os.replace(stage, target)
-                        result.saved.append(target.name)
-                        if public is None:
-                            result.names.add(target.name)
-                        else:
-                            result.names.update(owners.get(stem, ()))
-                            result.purges.update(purge)
-                    except OSError as exc:
-                        logger.warning("Cannot publish %s: %s", target.name, exc)
-                        result.skipped.extend(t.name for t, _, _ in ordered[index:])
-                        break
+                    _commit_group(group)
+                except OSError as exc:
+                    logger.warning("Cannot publish artwork %s: %s", stem, exc)
+                    result.skipped.extend(t.name for t, _, _ in group)
+                    if isinstance(exc, _RollbackFailed):
+                        result.names.update(owners.get(stem, ()))
+                        result.purges.update(owners.get(stem, ()))
+                    continue
+                result.saved.extend(target.name for target, _, _ in group)
+                result.names.update(t.name for t, _, public in group if public is None)
+                if stem in sidecar_stems:
+                    result.names.update(owners.get(stem, ()))
+                result.purges.update(purge)
     return result
 
 
