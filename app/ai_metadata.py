@@ -579,7 +579,6 @@ def _auto_retry_wait(
     retry_state = _auto_retries.get(key)
     file_replaced = retry_state is not None and retry_state[0] != signature
     if file_replaced:
-        _auto_retries.pop(key, None)
         retry_state = None
 
     persisted_attempted_at = 0.0
@@ -606,7 +605,6 @@ def _auto_retry_wait(
         if recorded_settings == _request_settings(config._get_ai_config()):
             return None
         if in_memory_attempted_at <= persisted_attempted_at:
-            _auto_retries.pop(key, None)
             retries = 0
             in_memory_attempted_at = 0.0
 

@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from fastapi import Request
 
-from app import ai_metadata, config, media, sidecars
+from app import ai_metadata, config, curation, media, sidecars
 
 logger = logging.getLogger(__name__)
 Row = dict[str, Any]
@@ -62,11 +62,11 @@ def _process_file(name: str) -> float | Literal["busy"] | None:
     with ai_metadata._claim_request(path) as claimed:
         if not claimed:
             return "busy"
+        if not path.with_suffix(".json").exists():
+            curation.ensure_intake_sidecar(path)
         with sidecars.sidecar_mutation_lock.held():
             if not path.is_file():
                 return None
-            if not path.with_suffix(".json").exists():
-                sidecars._ensure_sidecar(path, {})
             data = sidecars._load_metadata(path, strict=True)
         if ai_metadata._auto_retry_due(path, data):
             data = ai_metadata._populate_missing_metadata(path, data)

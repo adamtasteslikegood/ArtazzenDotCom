@@ -1,11 +1,12 @@
 import asyncio
 import json
 import threading
+import time
 from types import SimpleNamespace
 
 from PIL import Image, ImageCms
 
-from app import ai_metadata, config, media, watcher
+from app import ai_metadata, config, curation, media, watcher
 
 
 def test_rgb_webp_retains_color_profile_not_catalog_text(tmp_path, monkeypatch):
@@ -135,3 +136,40 @@ async def test_shared_sidecar_change_updates_all_known_owners(tmp_path, monkeypa
         assert not intake.pending
     finally:
         await intake.close()
+
+
+def test_scheduling_preserves_fresh_retry_budget_after_replacement(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "replaced.png"
+    path.write_bytes(b"first image")
+    old_attempt = time.time() - 1000
+    key = ai_metadata._retry_key(path)
+    monkeypatch.setitem(
+        ai_metadata._auto_retries,
+        key,
+        (ai_metadata._file_signature(path), 1, old_attempt),
+    )
+    monkeypatch.setattr(config, "runtime_ai_config", {"enabled": True})
+    monkeypatch.setattr(config, "AI_MAX_RETRIES", 1)
+    monkeypatch.setattr(ai_metadata, "_get_openai_api_key", lambda: True)
+    path.write_bytes(b"a new replacement")
+    data = {"ai_details": {"status": "error_http", "attempted_at": old_attempt}}
+    assert ai_metadata._next_retry_delay(path, data) is not None
+    assert ai_metadata._auto_retry_due(path, data)
+    assert ai_metadata._auto_retries[key][1] == 0
+
+
+def test_sidecar_created_after_series_assignment_mirrors_registry(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "waiting.png"
+    Image.new("RGB", (32, 24)).save(path)
+    monkeypatch.setattr(config, "IMAGES_DIR", tmp_path)
+    monkeypatch.setattr(config, "runtime_ai_config", {"enabled": False})
+    curation.upsert_collection({"id": "edits", "title": "Edits"})
+    curation.upsert_series(
+        {"id": "first", "title": "First", "collection": "edits", "images": [path.name]}
+    )
+    watcher._process_file(path.name)
+    assert json.loads(path.with_suffix(".json").read_text())["series"] == ["first"]

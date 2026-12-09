@@ -213,7 +213,9 @@ def _read_sidecar(path: Path) -> dict[str, Any]:
     return data
 
 
-def _ensure_sidecar(image_path: Path, metadata: dict[str, Any]) -> None:
+def _ensure_sidecar(
+    image_path: Path, metadata: dict[str, Any], *, series: list[str] | None = None
+) -> None:
     """Ensure a JSON sidecar exists for the provided image with schema fields."""
     safe_image_path = _resolve_image_path(image_path.name)
     json_path = safe_image_path.with_suffix(".json")
@@ -226,6 +228,8 @@ def _ensure_sidecar(image_path: Path, metadata: dict[str, Any]) -> None:
     for key, spec in schema.get("properties", {}).items():
         if "default" in spec:
             sidecar_data[key] = spec["default"]
+    if series is not None:
+        sidecar_data["series"] = series
     # Fill from detected metadata
     sidecar_data["title"] = str(metadata.get("title") or "").strip()
     sidecar_data["description"] = str(metadata.get("description") or "").strip()

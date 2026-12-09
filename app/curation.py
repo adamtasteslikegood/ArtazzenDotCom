@@ -357,6 +357,13 @@ def collections_for_image(filename: str) -> list[dict[str, Any]]:
 
 
 @_locked_mutation
+def ensure_intake_sidecar(image_path: Path) -> None:
+    """Create a pending sidecar with the registry's current series membership."""
+    series = sorted(s["id"] for s in series_for_image(image_path.name))
+    sidecars._ensure_sidecar(image_path, {}, series=series)
+
+
+@_locked_mutation
 def sync_series_mirrors(*, changed_names: list[str] | None = None) -> int:
     """Re-sync every sidecar's ``series`` array from the registry.
 
