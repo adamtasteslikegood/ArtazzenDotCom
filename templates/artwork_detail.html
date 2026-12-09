@@ -110,50 +110,49 @@
         var status = dialog.querySelector('.artwork-zoom-status');
         var fullUrl = img.dataset.full;
         var full = false;
-        var originalLoaded = false;
+        var original = new Image();
+        original.alt = img.alt;
 
         function fit() {
             full = false;
+            if (original.parentNode) original.replaceWith(img);
             dialog.classList.remove('is-full');
             toggle.textContent = 'Full size';
+            status.textContent = '';
         }
 
         function enterFull() {
+            // One image pixel per screen pixel, but never smaller than the fitted view.
+            var width = Math.max(original.naturalWidth / (window.devicePixelRatio || 1), img.clientWidth);
+            dialog.style.setProperty('--zoom-width', width + 'px');
+            img.replaceWith(original);
             dialog.classList.add('is-full');
             stage.scrollLeft = (stage.scrollWidth - stage.clientWidth) / 2;
             stage.scrollTop = (stage.scrollHeight - stage.clientHeight) / 2;
         }
 
+        original.addEventListener('click', toggleFull);
+        original.onload = function () {
+            if (full && dialog.open) enterFull();
+            status.textContent = '';
+        };
+        original.onerror = function () {
+            original.removeAttribute('src');
+            if (!full || !dialog.open) return;
+            fit();
+            status.textContent = 'Full size image unavailable.';
+        };
+
         // The original is fetched only when the visitor asks for full size.
         function showFull() {
             full = true;
             toggle.textContent = 'Fit to screen';
-            if (originalLoaded) {
+            if (original.complete && original.naturalWidth) {
                 enterFull();
                 return;
             }
             status.textContent = 'Loading full size\u2026';
-            var original = new Image();
-            original.alt = img.alt;
-            original.onload = function () {
-                originalLoaded = true;
-                // A fresh element: one that had `sizes` keeps reporting the
-                // scaled-down intrinsic size after its source is swapped.
-                original.addEventListener('click', toggleFull);
-                // One image pixel per screen pixel, but never smaller than
-                // the fitted view on a dense phone screen.
-                var width = Math.max(original.naturalWidth / (window.devicePixelRatio || 1), img.clientWidth);
-                dialog.style.setProperty('--zoom-width', width + 'px');
-                img.replaceWith(original);
-                img = original;
-                status.textContent = '';
-                if (full) enterFull();
-            };
-            original.onerror = function () {
-                fit();
-                status.textContent = 'Full size image unavailable.';
-            };
-            original.src = fullUrl;
+            if (!original.hasAttribute('src')) original.src = fullUrl;
         }
 
         function toggleFull() {
@@ -181,7 +180,6 @@
         });
         dialog.addEventListener('close', function () {
             fit();
-            status.textContent = '';
         });
     })();
     </script>

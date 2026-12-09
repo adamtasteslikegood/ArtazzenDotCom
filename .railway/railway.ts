@@ -11,19 +11,20 @@ import { defineRailway, preserve, project, service, type VariableValue } from 'r
 // See https://docs.railway.com/infrastructure-as-code#multi-repo-projects
 export const partial = 'ArtazzenDotCom';
 
-// Pull-request environments are copies of staging-dev, so staging-dev's start
-// command is how previews seed their empty image volume. `seed_images.py start`
-// copies nothing outside an environment named `<name>-pr-<n>` and then runs
-// the Procfile's web command, so staging-dev itself starts as before. A branch
-// cut before the script existed starts from the Procfile line directly.
-// Production keeps no start command of its own and starts from the Procfile.
+// Pull-request environments are copies of pr-preview-base-env, a base
+// environment kept only for that, so its start command is how previews seed
+// their empty image volume. `seed_images.py start` copies nothing outside an
+// environment named `<name>-pr-<n>` and then runs the Procfile's web command,
+// so the base itself starts the app as usual. A branch cut before the script
+// existed starts from the Procfile line directly. staging-dev and production
+// keep no start command of their own and start from the Procfile.
 const SEEDING_START_COMMAND =
   'sh -c \'if [ -f scripts/seed_images.py ]; then exec python scripts/seed_images.py start; ' +
   'else exec uvicorn main:app --host 0.0.0.0 --port "$PORT" --proxy-headers --forwarded-allow-ips="*"; fi\'';
 
 export default defineRailway((ctx) => {
   const isProduction = ctx.isEnvironment('production');
-  const isStaging = ctx.isEnvironment('staging-dev');
+  const isPreviewBase = ctx.isEnvironment('pr-preview-base-env');
 
   // The values live in Railway. preserve() declares each variable so
   // `config plan` keeps its value instead of rejecting it as undeclared.
@@ -44,10 +45,10 @@ export default defineRailway((ctx) => {
     OPENAI_TIMEOUT_SECONDS: preserve(),
     S3_BUCKET_NAME: preserve(),
   };
-  if (isStaging) {
+  if (isPreviewBase) {
     // The read-only seed link previews download from (BRANCHING_STRATEGY.md,
-    // "Seeding preview images"). Set it on staging-dev before the first plan;
-    // previews copy it. Never set it in production.
+    // "Seeding preview images"). Set it on pr-preview-base-env, unsealed,
+    // before the first plan; previews copy it. Never set it in production.
     env.SEED_ARCHIVE_URL = preserve();
   }
   if (isProduction) {
@@ -62,7 +63,7 @@ export default defineRailway((ctx) => {
   // they are in the dashboard.
   const gallery = service('ArtazzenDotCom', {
     build: { builder: 'RAILPACK', buildEnvironment: 'V3' },
-    ...(isStaging ? { start: SEEDING_START_COMMAND } : {}),
+    ...(isPreviewBase ? { start: SEEDING_START_COMMAND } : {}),
     env,
   });
 

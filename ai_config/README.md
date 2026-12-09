@@ -53,7 +53,9 @@ It is an upper bound on one request, not a typical cost: most requests stop well
 
 `estimated_input_tokens_per_image` is 1,200. That is the top of the range seen in 11 recorded `gpt-6-luna` requests (773 to 1,202 input tokens for the prompt plus one image resized to 1024 px). Other models may count image tokens differently, so treat it as an estimate.
 
-A new image whose attempt leaves a field empty is retried automatically, up to `AI_MAX_RETRIES` more times, and every attempt is charged. That count is not a hard ceiling: regenerating from the admin page, reopening the image's review page while a field is still empty, and a server restart (which grants a new set of retries) all add attempts.
+A new image whose attempt leaves a field empty is retried automatically, up to `AI_MAX_RETRIES` more times, and every attempt is charged. After a timeout or an incomplete reply (the model ran out of output tokens) the image is not retried until the model, effort or token limit changes, because the same request would most likely fail the same way. That count is not a hard ceiling: regenerating from the admin page and a server restart (which grants a new set of retries) both add attempts. Opening an image's review page never sends a request.
+
+The request timeout is `OPENAI_TIMEOUT_SECONDS` (30 s) at the default settings. For reasoning models it is multiplied by 1.5 at `medium`, 2 at `high`, 3 at `xhigh` and 4 at `max`, and for every model by the token limit divided by 4,000, up to 300 s. Connecting always gets the base timeout, and a base set above 300 s is used as it is.
 
 ## Updating
 

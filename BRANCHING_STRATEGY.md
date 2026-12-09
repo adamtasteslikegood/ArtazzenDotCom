@@ -109,35 +109,36 @@ Railway can spin up isolated environments for each pull request, giving reviewer
 
 ### Environment Variable Matrix
 
-| Variable                      | Production                                                   | PR Preview                   |
-| ----------------------------- | ------------------------------------------------------------ | ---------------------------- |
-| `IMAGES_DIR`                  | `/data/images` (volume)                                      | `/data/images` (own volume)  |
-| `IMPORT_ROOT`                 | `/data/images/imports` or another approved staging directory | unset (uses `imports/`)      |
-| `ADMIN_USERNAME`              | `admin`                                                      | `admin`                      |
-| `ADMIN_PASSWORD`              | production secret                                            | shared test password         |
-| `MY_OPENAI_API_KEY`           | production key                                               | test key or unset            |
-| `OPENAI_IMAGE_METADATA_MODEL` | `gpt-6-luna`                                                 | `gpt-6-luna`                 |
-| `MAX_UPLOAD_SIZE_MB`          | `50`                                                         | `50`                         |
-| `CLOUDFLARE_API_TOKEN`        | Cache Purge token                                            | unset (no purge)             |
-| `CLOUDFLARE_ZONE_ID`          | artazzen.com zone id                                         | unset                        |
-| `FIRE_OPAL_PAYLINK_URL`       | GoDaddy/PayPal pay link                                      | unset or same link           |
-| `SUPPORT_LINKS`               | sponsorship links                                            | unset or same links          |
-| `JOIN_FEATURE_IMAGE`          | file name of an approved image                               | unset (first artwork)        |
-| `SEED_ARCHIVE_URL`            | unset                                                        | inherited from `staging-dev` |
-| `SEED_S3_*`                   | unset                                                        | unset (never on Railway)     |
-| `PORT`                        | set by Railway                                               | set by Railway               |
+| Variable                      | Production                                                   | PR Preview                  |
+| ----------------------------- | ------------------------------------------------------------ | --------------------------- |
+| `IMAGES_DIR`                  | `/data/images` (volume)                                      | `/data/images` (own volume) |
+| `IMPORT_ROOT`                 | `/data/images/imports` or another approved staging directory | unset (uses `imports/`)     |
+| `ADMIN_USERNAME`              | `admin`                                                      | `admin`                     |
+| `ADMIN_PASSWORD`              | production secret                                            | shared test password        |
+| `MY_OPENAI_API_KEY`           | production key                                               | test key or unset           |
+| `OPENAI_IMAGE_METADATA_MODEL` | `gpt-6-luna`                                                 | `gpt-6-luna`                |
+| `MAX_UPLOAD_SIZE_MB`          | `50`                                                         | `50`                        |
+| `CLOUDFLARE_API_TOKEN`        | Cache Purge token                                            | unset (no purge)            |
+| `CLOUDFLARE_ZONE_ID`          | artazzen.com zone id                                         | unset                       |
+| `FIRE_OPAL_PAYLINK_URL`       | GoDaddy/PayPal pay link                                      | unset or same link          |
+| `SUPPORT_LINKS`               | sponsorship links                                            | unset or same links         |
+| `JOIN_FEATURE_IMAGE`          | file name of an approved image                               | unset (first artwork)       |
+| `SEED_ARCHIVE_URL`            | unset                                                        | inherited from base env     |
+| `SEED_S3_*`                   | unset                                                        | unset (never on Railway)    |
+| `PORT`                        | set by Railway                                               | set by Railway              |
 
 ### Seeding preview images
 
 A new preview's image volume is empty. Two ways to fill it:
 
 **Automatically, from a seed archive.** Pull-request environments are copies
-of `staging-dev`, and `.railway/railway.ts` gives `staging-dev` the start
-command `python scripts/seed_images.py start` (a branch without the script
-falls back to the `Procfile` line). In a pull-request environment it
-downloads one archive, unpacks it into `IMAGES_DIR` and then runs the
-`Procfile`'s web command. On `staging-dev` itself it copies nothing and only
-runs the web command. It runs in the
+of `pr-preview-base-env`, a base environment kept only for that, and
+`.railway/railway.ts` gives it the start command
+`python scripts/seed_images.py start` (a branch without the script falls back
+to the `Procfile` line). In a pull-request environment it downloads one
+archive, unpacks it into `IMAGES_DIR` and then runs the `Procfile`'s web
+command. In the base itself it copies nothing and only runs the web command.
+`staging-dev` and production start from the `Procfile`. It runs in the
 start command because Railway does not mount volumes during a pre-deploy
 command. Files already on the volume are never overwritten, so edits made in a
 preview survive its next deploy. The one exception: while the volume still has
@@ -152,9 +153,9 @@ The archive lives in the `staging-dev` environment's storage bucket. A bucket
 has no file path or mount: it is reached over HTTPS, with credentials. Previews
 do not get those credentials. They get a presigned link:
 
-| Variable           | Set on                | Value                                |
-| ------------------ | --------------------- | ------------------------------------ |
-| `SEED_ARCHIVE_URL` | `staging-dev` service | the link printed by `push` or `link` |
+| Variable           | Set on                        | Value                                |
+| ------------------ | ----------------------------- | ------------------------------------ |
+| `SEED_ARCHIVE_URL` | `pr-preview-base-env` service | the link printed by `push` or `link` |
 
 - The link can read that one archive and nothing else. It cannot write, delete
   or list, so code running in a preview cannot change the seed. Anyone who has
@@ -174,7 +175,7 @@ do not get those credentials. They get a presigned link:
   (`railway config plan`, then `railway config apply`, one environment at a
   time). A merge does not apply it. Infrastructure as Code has no
   pull-request override, which is why the start command lives on
-  `staging-dev`. Steps are in `.railway/README.md`.
+  `pr-preview-base-env`. Steps are in `.railway/README.md`.
 
 Upload or refresh the archive from a machine that has the local seed set
 (`test_data/images`, never committed). This is the only place the bucket's

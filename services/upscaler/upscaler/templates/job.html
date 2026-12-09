@@ -12,7 +12,7 @@
     <dl>
         <dt>Source</dt><dd>{{ job.source.width }}×{{ job.source.height }} ({{ job.source.megapixels }} MP), {{ job.source.format }}</dd>
         <dt>DPI tag</dt><dd>{{ job.source.dpi_tag or 'none' }}</dd>
-        <dt>ICC profile</dt><dd>{{ 'yes, kept in the master' if job.source.icc else 'none' }}</dd>
+        <dt>ICC profile</dt><dd>{% if not job.source.icc %}none{% elif job.source.get('icc_rgb', True) %}yes, kept in the master{% else %}yes, but not RGB: left off the master{% endif %}</dd>
         <dt>Seams</dt><dd>{{ job.seams.verdict }} (left/right {{ job.seams.lr_ratio }}, top/bottom {{ job.seams.tb_ratio }}; under 2 wraps cleanly)</dd>
         {% if job.tile %}<dt>Extracted tile</dt><dd>{{ job.tile.box[2] }}×{{ job.tile.box[3] }} at ({{ job.tile.box[0] }}, {{ job.tile.box[1] }}), seam ratio {{ job.tile.seam_ratio }}{% if job.tile.good %} (good){% endif %}</dd>{% endif %}
         <dt>Sent to Replicate</dt><dd>{% if job.input.width %}{{ job.input.width }}×{{ job.input.height }} ({{ job.input.megapixels }} MP){% else %}nothing{% endif %}</dd>
