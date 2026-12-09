@@ -78,6 +78,24 @@ def test_missing_source_cannot_gain_an_orphaned_sidecar(root):
     assert not source.with_suffix(".json").exists()
 
 
+def test_discovery_does_not_clobber_new_external_sidecar(root, monkeypatch):
+    image = root / "incoming.jpg"
+    image.touch()
+    sidecar = image.with_suffix(".json")
+    mkstemp = sidecars.tempfile.mkstemp
+
+    def external_publish(**kwargs):
+        sidecar.write_text('{"status":"hidden","title":"Hand cataloged"}')
+        return mkstemp(**kwargs)
+
+    monkeypatch.setattr(sidecars.tempfile, "mkstemp", external_publish)
+    sidecars._ensure_sidecar(image, {})
+    assert json.loads(sidecar.read_text()) == {
+        "status": "hidden",
+        "title": "Hand cataloged",
+    }
+
+
 def test_catalog_skips_unsafe_and_symlinked_images(root):
     private = root / "private.txt"
     private.write_text("not artwork")

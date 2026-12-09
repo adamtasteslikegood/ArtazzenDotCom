@@ -3,9 +3,24 @@ import json
 import threading
 from types import SimpleNamespace
 
-from PIL import Image
+from PIL import Image, ImageCms
 
 from app import ai_metadata, config, media, watcher
+
+
+def test_rgb_webp_retains_color_profile_not_catalog_text(tmp_path, monkeypatch):
+    path = tmp_path / "profiled.jpg"
+    monkeypatch.setattr(config, "IMAGES_DIR", tmp_path)
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    exif = Image.Exif()
+    exif[270] = "Private source description"
+    Image.new("RGB", (32, 24)).save(path, icc_profile=profile, exif=exif)
+    original = path.read_bytes()
+    media.ensure_derivatives(path)
+    assert path.read_bytes() == original
+    with Image.open(media.derivative_path(path.name, config.THUMB_WIDTH)) as thumb:
+        assert thumb.info["icc_profile"] == profile
+        assert 270 not in thumb.getexif()
 
 
 async def test_idle_and_ordinary_reads_never_request_discovery(monkeypatch):
@@ -101,5 +116,22 @@ async def test_automatic_work_resumes_after_interactive_claim(tmp_path, monkeypa
         await asyncio.sleep(0)
         await intake.idle()
         assert path.with_suffix(".json").is_file()
+    finally:
+        await intake.close()
+
+
+async def test_shared_sidecar_change_updates_all_known_owners(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "IMAGES_DIR", tmp_path)
+    monkeypatch.setattr(ai_metadata, "_get_openai_api_key", lambda: None)
+    for filename in ("one.JPG", "one.png"):
+        Image.new("RGB", (32, 24)).save(tmp_path / filename)
+    intake = watcher.Intake()
+    await intake.start()
+    try:
+        await intake.idle()
+        assert set(intake.pending) == {"one.JPG", "one.png"}
+        (tmp_path / "one.json").write_text('{"status":"hidden"}')
+        await intake.changed("one.png")
+        assert not intake.pending
     finally:
         await intake.close()

@@ -3679,7 +3679,8 @@ async def test_failed_image_gets_only_its_bounded_retry_without_directory_scan(
         size=(16, 16),
     )
     monkeypatch.setattr(gallery_app.config, "AI_MAX_RETRIES", 1)
-    monkeypatch.setattr(gallery_app.config, "AI_RETRY_DELAY_SECONDS", 0.1)
+    delay = 1.1
+    monkeypatch.setattr(gallery_app.config, "AI_RETRY_DELAY_SECONDS", delay)
     monkeypatch.setattr(
         gallery_app.ai_metadata, "_get_openai_api_key", lambda: "test-key"
     )
@@ -3711,11 +3712,11 @@ async def test_failed_image_gets_only_its_bounded_retry_without_directory_scan(
     )
     async with _running_intake() as intake:
         assert await asyncio.to_thread(retried.wait, 3)
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(delay + 0.1)
         await intake.idle()
 
     assert [name for name, _ in calls] == ["stuck.jpg", "stuck.jpg"]
-    assert calls[1][1] - calls[0][1] >= 0.095
+    assert calls[1][1] - calls[0][1] >= delay - 0.01
     assert sorted(processed) == ["done.jpg", "stuck.jpg", "stuck.jpg"]
     assert len(listings) == 1
 

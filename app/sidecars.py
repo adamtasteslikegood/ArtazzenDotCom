@@ -82,7 +82,9 @@ sidecar_mutation_lock = TwoLayerLock(
 )
 
 
-def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+def _atomic_write_json(
+    path: Path, data: dict[str, Any], *, create_only: bool = False
+) -> None:
     """Write JSON atomically to reduce corruption risk across workers."""
     if path.is_symlink():
         raise ValueError("Refusing to write a symlinked JSON file")
@@ -106,11 +108,13 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
             tmp_file.write(text)
-        os.replace(tmp_name, safe_path)
-    except BaseException:
-        with suppress(OSError):
-            os.unlink(tmp_name)
-        raise
+        if create_only:
+            with suppress(FileExistsError):
+                os.link(tmp_name, safe_path)
+        else:
+            os.replace(tmp_name, safe_path)
+    finally:
+        Path(tmp_name).unlink(missing_ok=True)
 
 
 def _load_schema() -> dict[str, Any]:
@@ -237,7 +241,7 @@ def _ensure_sidecar(image_path: Path, metadata: dict[str, Any]) -> None:
         if not safe_image_path.is_file():
             raise FileNotFoundError(safe_image_path)
         if not json_path.exists():
-            _atomic_write_json(json_path, sidecar_data)
+            _atomic_write_json(json_path, sidecar_data, create_only=True)
 
 
 def _write_sidecar(image_path: Path, metadata: dict[str, Any]) -> None:

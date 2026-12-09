@@ -23,7 +23,6 @@ def _list_names() -> set[str]:
             entry.name
             for entry in entries
             if sidecars._allowed_image(entry.name)
-            and sidecars._sanitize_filename(entry.name) == entry.name
             and entry.is_file(follow_symlinks=False)
         }
     ai_metadata._prune_auto_retries([config.IMAGES_DIR / name for name in names])
@@ -31,12 +30,13 @@ def _list_names() -> set[str]:
 
 
 def _read_rows(names: tuple[str, ...]) -> dict[str, Row | None]:
-    rows: dict[str, Row | None] = dict.fromkeys(names)
+    rows: dict[str, Row | None] = {}
     for name in names:
         try:
             path = sidecars._resolve_image_path(name)
             if not path.is_file() or (config.IMAGES_DIR / name).is_symlink():
                 continue
+            rows[name] = None
             data = sidecars._load_metadata(path, strict=True)
             if data.get("status") == "pending":
                 rows[name] = {
@@ -80,6 +80,7 @@ class Intake:
 
     def __init__(self) -> None:
         self.pending: dict[str, Row] = {}
+        self._owners: dict[str, set[str]] = {}
         self._queue: OrderedDict[str, None] = OrderedDict()
         self._retries: dict[str, asyncio.TimerHandle] = {}
         self._discover_requested = False
@@ -100,21 +101,26 @@ class Intake:
 
     async def _refresh(self, names: tuple[str, ...]) -> None:
         async with self._index_lock:
-            rows = await asyncio.to_thread(_read_rows, names)
-            for name, row in rows.items():
+            related = set(names)
+            for name in names:
+                related.update(self._owners.get(os.path.splitext(name)[0], ()))
+            rows = await asyncio.to_thread(_read_rows, tuple(related))
+            for name in related:
+                stem = os.path.splitext(name)[0]
+                if name in rows:
+                    self._owners.setdefault(stem, set()).add(name)
+                elif stem in self._owners:
+                    self._owners[stem].discard(name)
+                    if not self._owners[stem]:
+                        del self._owners[stem]
+                row = rows.get(name)
                 if row is None:
                     self.pending.pop(name, None)
                 else:
                     self.pending[name] = row
 
     async def changed(self, *names: str) -> None:
-        names = tuple(
-            dict.fromkeys(
-                n
-                for n in names
-                if sidecars._allowed_image(n) and sidecars._sanitize_filename(n) == n
-            )
-        )
+        names = tuple(dict.fromkeys(n for n in names if sidecars._allowed_image(n)))
         if names:
             self._queue.update(dict.fromkeys(names))
             self._wake()
@@ -136,7 +142,9 @@ class Intake:
 
     async def _discover(self) -> None:
         names = await asyncio.to_thread(_list_names)
-        items = iter(sorted(names | self.pending.keys() | self._retries.keys()))
+        for owners in self._owners.values():
+            names.update(owners)
+        items = iter(sorted(names | self._retries.keys()))
         while batch := tuple(islice(items, 64)):
             if self._closed:
                 return

@@ -387,7 +387,18 @@ def _save_webp(image: Image.Image, target: Path) -> None:
         dir=target.parent, prefix=".webp-", suffix=".tmp", delete=False
     ) as tmp:
         try:
-            image.save(tmp, format="WEBP", quality=config.WEBP_QUALITY, method=4)
+            profile = image.info.get("icc_profile")
+            image.save(
+                tmp,
+                format="WEBP",
+                quality=config.WEBP_QUALITY,
+                method=4,
+                icc_profile=(
+                    profile
+                    if isinstance(profile, bytes) and profile[16:20] == b"RGB "
+                    else None
+                ),
+            )
             tmp.close()
             os.replace(tmp.name, target)
         finally:
@@ -408,8 +419,7 @@ def ensure_derivatives(image_path: Path, *, force: bool = False) -> bool:
     the source is wider than the display size. Animated images get no
     derivatives.
     """
-    # One build at a time: an upload and the watcher's backfill can reach the
-    # same image together, and a decoded photo is tens of megabytes.
+    # Bound concurrent decoded pixels and serialize publication of the build record.
     with _derivative_lock.held():
         return _ensure_derivatives(sidecars._resolve_image_path(image_path.name), force)
 
