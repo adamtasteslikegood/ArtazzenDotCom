@@ -4,7 +4,8 @@ import hashlib
 import logging
 import os
 import re
-import threading
+import tempfile
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -30,11 +31,11 @@ NO_STORE = {"Cache-Control": "no-store"}
 _TOKEN_RE = re.compile(r"^v[0-9a-f]{10}$")
 # Sources whose derivatives failed to build, keyed by path with the file
 # signature that failed, so a corrupt image is not reopened on every scan.
-_failed_derivatives: dict[str, tuple[int, int]] = {}
-# Sources known to be too narrow for the large derivative, keyed the same way,
-# so its absence does not reopen them on every scan.
-_no_large_derivative: dict[str, tuple[int, int]] = {}
-_derivative_lock = threading.Lock()
+_Signature = tuple[int, int, int, int]
+_failed_derivatives: dict[Path, _Signature] = {}
+_derivative_lock = sidecars.TwoLayerLock(
+    lambda: config.IMAGES_DIR / ".derivatives.lock"
+)
 
 
 # --- URLs -----------------------------------------------------------------
@@ -52,7 +53,7 @@ def version_token(path: Path) -> str:
     except OSError:
         return ""
     digest = hashlib.sha1(
-        f"{stat.st_mtime_ns}-{stat.st_ctime_ns}-{stat.st_size}".encode(),
+        f"{stat.st_ino}-{stat.st_mtime_ns}-{stat.st_ctime_ns}-{stat.st_size}".encode(),
         usedforsecurity=False,
     ).hexdigest()
     return f"v{digest[:10]}"
@@ -74,8 +75,17 @@ def _within(root: Path, relative: str) -> Path | None:
 
 
 def derivative_path(filename: str, width: int) -> Path:
-    path = _within(config.IMAGES_DIR / DERIVED_DIRNAME, f"{filename}.{width}.webp")
-    if path is None:
+    return _derived_path(f"{filename}.{width}.webp")
+
+
+def _derived_path(name: str) -> Path:
+    directory = config.IMAGES_DIR / DERIVED_DIRNAME
+    path = directory / name
+    if (
+        not sidecars._sanitize_filename(name)
+        or directory.is_symlink()
+        or path.is_symlink()
+    ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     return path
 
@@ -93,11 +103,62 @@ def public_url(filename: str) -> str:
     )
 
 
-def _derivative_is_fresh(source: Path, derived: Path) -> bool:
+def _signature(path: Path) -> _Signature | None:
     try:
-        return derived.stat().st_mtime_ns >= source.stat().st_mtime_ns
+        stat = path.stat()
     except OSError:
-        return False
+        return None
+    return (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=512)
+def _read_build(path: Path, signature: _Signature) -> dict:
+    try:
+        return sidecars._read_sidecar(path)
+    except (OSError, ValueError):
+        return {}
+
+
+def _built_widths(source: Path, signature: _Signature | None) -> dict[str, Any]:
+    try:
+        record = _derived_path(f".{source.name}.json")
+    except HTTPException:
+        return {}
+    stamp = _signature(record)
+    if signature is None or stamp is None:
+        return {}
+    build = _read_build(record, stamp)
+    widths = build.get("widths")
+    if build.get("source") != list(signature) or not isinstance(widths, dict):
+        return {}
+    return widths
+
+
+def _fresh_asset(
+    filename: str, nominal: int, widths: dict[str, Any]
+) -> tuple[Path, int] | None:
+    entry = widths.get(str(nominal))
+    if not isinstance(entry, list) or len(entry) != 2:
+        return None
+    try:
+        derived = derivative_path(filename, nominal)
+    except HTTPException:
+        return None
+    width, built_signature = entry
+    signature = _signature(derived)
+    if (
+        type(width) is int
+        and width > 0
+        and signature
+        and list(signature) == built_signature
+    ):
+        return derived, width
+    return None
+
+
+def _available(source: Path, width: int) -> tuple[Path, int] | None:
+    widths = _built_widths(source, _signature(source))
+    return _fresh_asset(source.name, width, widths)
 
 
 def _derived_url(derived: Path) -> str:
@@ -108,9 +169,8 @@ def _derived_url(derived: Path) -> str:
 
 def derivative_url(filename: str, width: int) -> str:
     """Versioned URL of a derivative; the original's URL when none exists."""
-    derived = derivative_path(filename, width)
-    if _derivative_is_fresh(sidecars._resolve_image_path(filename), derived):
-        return _derived_url(derived)
+    if asset := _available(sidecars._resolve_image_path(filename), width):
+        return _derived_url(asset[0])
     return public_url(filename)
 
 
@@ -121,29 +181,27 @@ def derivative_srcset(filename: str) -> str:
     is narrower than its nominal size.
     """
     source = sidecars._resolve_image_path(filename)
+    widths = _built_widths(source, _signature(source))
     entries = []
     for width in (config.DISPLAY_WIDTH, config.LARGE_WIDTH):
-        derived = derivative_path(filename, width)
-        if not _derivative_is_fresh(source, derived):
-            continue
-        try:
-            with Image.open(derived) as image:
-                entries.append(f"{_derived_url(derived)} {image.width}w")
-        except OSError as exc:
-            logger.warning("Unreadable derivative %s: %s", derived.name, exc)
+        if asset := _fresh_asset(filename, width, widths):
+            derived, actual = asset
+            entries.append(f"{_derived_url(derived)} {actual}w")
     return ", ".join(entries)
 
 
 def add_urls(meta: dict[str, Any], filename: str) -> dict[str, Any]:
     """Attach public URLs: original (`url`), grid thumb, and detail display."""
-    meta.update(
-        {
-            "name": filename,
-            "url": public_url(filename),
-            "thumb_url": derivative_url(filename, config.THUMB_WIDTH),
-            "display_url": derivative_url(filename, config.DISPLAY_WIDTH),
-        }
-    )
+    source = sidecars._resolve_image_path(filename)
+    original = _versioned(config.IMAGES_URL_PREFIX, source, filename)
+    widths = _built_widths(source, _signature(source))
+    meta.update(name=filename, url=original)
+    for field, width in (
+        ("thumb_url", config.THUMB_WIDTH),
+        ("display_url", config.DISPLAY_WIDTH),
+    ):
+        asset = _fresh_asset(filename, width, widths)
+        meta[field] = _derived_url(asset[0]) if asset else original
     return meta
 
 
@@ -164,10 +222,8 @@ def admin_url(filename: str, width: int | None = None) -> str:
 def admin_preview_path(filename: str, width: int | None) -> Path:
     """File the admin preview route should send for the requested width."""
     source = sidecars._resolve_image_path(filename)
-    if width in config.DERIVATIVE_WIDTHS:
-        derived = derivative_path(filename, width)
-        if _derivative_is_fresh(source, derived):
-            return derived
+    if width in config.DERIVATIVE_WIDTHS and (asset := _available(source, width)):
+        return asset[0]
     return source
 
 
@@ -293,6 +349,10 @@ class PublicImageFiles(_VersionedFiles):
         name = _source_filename(relative)
         if name is None or not _is_approved(name):
             return None
+        if relative.startswith(f"{DERIVED_DIRNAME}/"):
+            width = int(relative.rsplit(".", 2)[1])
+            if not _available(sidecars._resolve_image_path(name), width):
+                return None
         return cache_tag(name)
 
     def _cache_control(self, versioned: bool) -> str:
@@ -322,18 +382,27 @@ class VersionedStaticFiles(_VersionedFiles):
 # --- Derivatives ----------------------------------------------------------
 
 
-def _signature(path: Path) -> tuple[int, int]:
-    try:
-        stat = path.stat()
-    except OSError:
-        return (0, 0)
-    return (stat.st_mtime_ns, stat.st_size)
-
-
 def _save_webp(image: Image.Image, target: Path) -> None:
-    tmp = target.with_name(f".{target.name}.tmp")
-    image.save(tmp, format="WEBP", quality=config.WEBP_QUALITY, method=4)
-    os.replace(tmp, target)
+    with tempfile.NamedTemporaryFile(
+        dir=target.parent, prefix=".webp-", suffix=".tmp", delete=False
+    ) as tmp:
+        try:
+            profile = image.info.get("icc_profile")
+            image.save(
+                tmp,
+                format="WEBP",
+                quality=config.WEBP_QUALITY,
+                method=4,
+                icc_profile=(
+                    profile
+                    if isinstance(profile, bytes) and profile[16:20] == b"RGB "
+                    else None
+                ),
+            )
+            tmp.close()
+            os.replace(tmp.name, target)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
 
 
 def _oriented_width(image: Image.Image) -> int:
@@ -350,10 +419,9 @@ def ensure_derivatives(image_path: Path, *, force: bool = False) -> bool:
     the source is wider than the display size. Animated images get no
     derivatives.
     """
-    # One build at a time: an upload and the watcher's backfill can reach the
-    # same image together, and a decoded photo is tens of megabytes.
-    with _derivative_lock:
-        return _ensure_derivatives(image_path, force)
+    # Bound concurrent decoded pixels and serialize publication of the build record.
+    with _derivative_lock.held():
+        return _ensure_derivatives(sidecars._resolve_image_path(image_path.name), force)
 
 
 def _ensure_derivatives(image_path: Path, force: bool) -> bool:
@@ -361,20 +429,18 @@ def _ensure_derivatives(image_path: Path, force: bool) -> bool:
     thumb, display, large = (
         derivative_path(filename, width) for width in config.DERIVATIVE_WIDTHS
     )
-    key = str(image_path)
     signature = _signature(image_path)
-    small_fresh = False
-    if not force:
-        if _failed_derivatives.get(key) == signature:
-            return False
-        small_fresh = _derivative_is_fresh(image_path, thumb) and _derivative_is_fresh(
-            image_path, display
-        )
-        if small_fresh and (
-            _no_large_derivative.get(key) == signature
-            or _derivative_is_fresh(image_path, large)
-        ):
-            return False
+    if signature is None:
+        return False
+    if not force and _failed_derivatives.get(image_path) == signature:
+        return False
+    widths = {} if force else _built_widths(image_path, signature)
+    fresh = {w for w in config.DERIVATIVE_WIDTHS if _fresh_asset(filename, w, widths)}
+    if {config.THUMB_WIDTH, config.DISPLAY_WIDTH} <= fresh and (
+        str(config.LARGE_WIDTH) not in widths or config.LARGE_WIDTH in fresh
+    ):
+        return False
+    decoding = True
     try:
         thumb.parent.mkdir(exist_ok=True)
         with Image.open(image_path) as opened:
@@ -383,42 +449,59 @@ def _ensure_derivatives(image_path: Path, force: bool) -> bool:
             if opened.format != "MPO" and getattr(opened, "is_animated", False):
                 raise ValueError("animated image")
             wants_large = _oriented_width(opened) > config.DISPLAY_WIDTH
-            if not wants_large:
-                _no_large_derivative[key] = signature
-                if small_fresh:
-                    return False
-            # Lets the JPEG decoder downscale while decoding large sources.
             opened.draft("RGB", (config.LARGE_WIDTH, config.LARGE_WIDTH))
-            image = ImageOps.exif_transpose(opened)
-            if image.mode not in ("RGB", "RGBA"):
+            ImageOps.exif_transpose(opened, in_place=True)
+            image = opened
+            if image.mode not in ("RGB", "RGBA") or "transparency" in image.info:
                 alpha = "A" in image.getbands() or "transparency" in image.info
                 image = image.convert("RGBA" if alpha else "RGB")
+            decoding = False
+            sizes = [(config.DISPLAY_WIDTH, display), (config.THUMB_WIDTH, thumb)]
             if wants_large:
-                image.thumbnail((config.LARGE_WIDTH, image.height * 2))
-                _save_webp(image, large)
+                sizes.insert(0, (config.LARGE_WIDTH, large))
             else:
                 large.unlink(missing_ok=True)
-            for width, target in (
-                (config.DISPLAY_WIDTH, display),
-                (config.THUMB_WIDTH, thumb),
-            ):
+            built = {}
+            for width, target in sizes:
+                if width in fresh:
+                    built[str(width)] = widths[str(width)]
+                    continue
                 if image.width > width:
                     image.thumbnail((width, image.height * 2))
                 _save_webp(image, target)
+                built[str(width)] = [image.width, _signature(target)]
+        sidecars._atomic_write_json(
+            _derived_path(f".{filename}.json"), {"source": signature, "widths": built}
+        )
     except Exception as exc:
         logger.warning("No derivatives for %s: %s", filename, exc)
-        _failed_derivatives[key] = signature
-        remove_derivatives(filename)
+        _remove_derivatives(filename)
+        if decoding and (
+            isinstance(exc, (ValueError, Image.DecompressionBombError))
+            or isinstance(exc, OSError)
+            and exc.errno is None
+        ):
+            _failed_derivatives[image_path] = signature
         return True
-    _failed_derivatives.pop(key, None)
+    _failed_derivatives.pop(image_path, None)
     return True
 
 
 def remove_derivatives(filename: str) -> None:
-    for width in config.DERIVATIVE_WIDTHS:
+    with _derivative_lock.held():
+        _remove_derivatives(filename)
+        _failed_derivatives.pop(sidecars._resolve_image_path(filename), None)
+
+
+def _remove_derivatives(filename: str) -> None:
+    names = [
+        f".{filename}.json",
+        *(f"{filename}.{w}.webp" for w in config.DERIVATIVE_WIDTHS),
+    ]
+    for name in names:
         try:
-            derivative_path(filename, width).unlink(missing_ok=True)
-        except OSError as exc:
+            _derived_path(name).unlink(missing_ok=True)
+        except (OSError, HTTPException) as exc:
             logger.warning("Could not remove derivative of %s: %s", filename, exc)
 
 

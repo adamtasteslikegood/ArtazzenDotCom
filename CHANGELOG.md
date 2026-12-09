@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Gallery intake now processes committed admin changes by filename instead of scanning every five seconds. Use the admin discovery action after out-of-band volume changes; startup also recovers missed work. Ordinary reads never start automatic AI or build derivatives.
+- Catalog fields are read from sidecars, never harvested from embedded image metadata. WebP processing still respects image orientation and transparency and does not alter originals.
+
 ## [0.5.0] - 2026-12-06
 
 ### Added

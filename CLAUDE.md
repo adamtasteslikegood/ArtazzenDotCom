@@ -29,7 +29,7 @@ app/
   media.py               # Image URLs, cache headers, WebP derivatives, CDN purge
   ai_metadata.py         # OpenAI prompt/request/populate pipeline
   curation.py            # Collections + series registries, migration, dedup
-  watcher.py             # Pending-file detection and background poll
+  watcher.py             # Event-driven pending index and artwork intake
   seo.py                 # Canonical URLs, OG/Twitter context, JSON-LD builders
   security.py            # Basic auth dependency + security headers
   routes_admin.py        # All /admin routes (APIRouter)
@@ -66,8 +66,8 @@ Layering (no cycles): `config → sidecars → media → ai_metadata → curatio
 - **Collections (v3)**: Album-like groups. A sidecar's `collections` array of slugs is the authoritative membership record; collection metadata (title, description, `parent` for nesting, `cover`, `order`) lives in `IMAGES_DIR/.curation/collections.json`. The v2 `collection` string is deprecated but kept; `scripts/migrate_v3.py` (and app startup) migrate it.
 - **Series (v3)**: Ordered groups of related edits (usually stylized variants of one source photo) owned by exactly one collection and rendered inside that collection's page (`#series-{id}` anchors). The registry `IMAGES_DIR/.curation/series.json` is authoritative for membership and order; sidecar `series` arrays are mirrors that validation re-syncs (registry wins). On a collection page, an image that is both a direct member and in one of that collection's series renders only in the series strip.
 - **SEO metadata**: Every public page gets consistent metadata via `seo.build_context()`: page title, description (truncated to 160 chars), canonical URL (query-string-free, rooted at `SITE_URL`), Open Graph and Twitter Card tags, and optional JSON-LD (`VisualArtwork` for artwork pages, `BreadcrumbList` for artwork and collection pages). `/robots.txt` disallows `/admin` and advertises the sitemap. `/sitemap.xml` is generated at request time using `xml.etree.ElementTree` and includes approved artworks (each with an `<image:image>` entry for its public versioned image URL), non-empty collections (or collections with children), and `<lastmod>` timestamps from filesystem mtimes (UTC ISO-8601). Approval changes are reflected immediately without a rebuild.
-- **Image delivery**: `app/media.py` owns every image URL. `/images` serves **approved** originals and their WebP derivatives only (anything else is 404, `no-store`); pending and hidden images are reachable only through the authenticated `/admin/image/{name}`. URLs carry a version segment (`/images/v<token>/<name>`, token from mtime, ctime and size) and are sent `immutable` for a year; an unversioned URL of an approved image gets one hour, and a stale token answers 308 to the current URL. Derivatives (480 px for grids, 1600 px for the detail page, 2560 px for its enlarged view when the source is wider than 1600 px; never upscaled) live in `IMAGES_DIR/.derived/`, are built on upload/import and backfilled by the watcher, and templates fall back to the original until one exists. Unapprove and delete purge the image's Cloudflare `Cache-Tag`. Build URLs with `media.add_urls()` / `media.list_artworks()` (public) or `media.admin_url()` (admin), never by hand.
-- **Background watcher**: On startup, scans for new images and queues them for review. Also backfills missing derivatives, a few per scan.
+- **Image delivery**: `app/media.py` owns every image URL. `/images` serves **approved** originals and their WebP derivatives only (anything else is 404, `no-store`); pending and hidden images are reachable only through the authenticated `/admin/image/{name}`. URLs carry a version segment (`/images/v<token>/<name>`, token from inode, mtime, ctime and size) and are sent `immutable` for a year; an unversioned URL of an approved image gets one hour, and a stale token answers 308 to the current URL. Derivatives (480 px for grids, 1600 px for the detail page, 2560 px for its enlarged view when the source is wider than 1600 px; never upscaled) live in `IMAGES_DIR/.derived/`, are built by intake after uploads/imports and during explicit backfill, and templates fall back to the original until one exists. Unapprove and delete purge the image's Cloudflare `Cache-Tag`. Build URLs with `media.add_urls()` / `media.list_artworks()` (public) or `media.admin_url()` (admin), never by hand.
+- **Intake**: One background consumer processes affected artwork after committed admin mutations. Startup, changed AI settings and authenticated `POST /admin/reconcile` can discover out-of-band changes and recover unfinished work. No periodic scan or processing on reads. Catalog fields come from JSON, never embedded descriptions. See `Readme.md` → “When artwork is processed” for recovery and retry semantics.
 - **AI metadata**: Optional OpenAI integration generates titles/descriptions. Controlled via `/admin/config`.
 
 ### Route Map
@@ -82,6 +82,7 @@ Layering (no cycles): `config → sidecars → media → ai_metadata → curatio
 | `/admin/review`                | GET      | Review queue                                             |
 | `/admin/review/{image_name}`   | GET      | Review specific image                                    |
 | `/admin/api/new-files`         | GET      | JSON: pending files                                      |
+| `/admin/reconcile`             | POST     | Queue a discovery pass after out-of-band volume changes  |
 | `/admin/image/{image_name}`    | GET      | Image of any status for the admin (`?w=480\|1600\|2560`) |
 | `/images/[v<token>/]{name}`    | GET      | Approved originals and `.derived/` WebP derivatives      |
 | `/admin/upload`                | POST     | Upload artwork                                           |
@@ -224,7 +225,7 @@ See `.env.example` for the full list. Key vars:
 | `OPENAI_IMAGE_METADATA_MODEL`      | `gpt-6-luna`           | Model for AI descriptions                                                                                           |
 | `OPENAI_IMAGE_METADATA_MAX_TOKENS` | `4000`                 | Startup output token limit per AI request, kept inside 4,000 to 14,000; a limit saved in `ai_config.json` wins      |
 | `OPENAI_TIMEOUT_SECONDS`           | `30`                   | Base OpenAI timeout; scaled by effort and token limit, to 300 s (or this, if higher)                                |
-| `AI_MAX_RETRIES`                   | `5`                    | Automatic retries after a failed AI metadata attempt (watcher only)                                                 |
+| `AI_MAX_RETRIES`                   | `5`                    | Targeted retries after a failed automatic AI attempt                                                                |
 | `AI_RETRY_DELAY_SECONDS`           | `60`                   | Minimum wait between those automatic retries                                                                        |
 | `MAX_UPLOAD_SIZE_MB`               | `50`                   | Max upload file size                                                                                                |
 | `CLOUDFLARE_API_TOKEN`             | _(none)_               | Cache Purge token; with the zone id, enables purge on unapprove/delete                                              |

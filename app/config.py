@@ -31,8 +31,6 @@ DISPLAY_WIDTH = 1600
 LARGE_WIDTH = 2560
 DERIVATIVE_WIDTHS = (THUMB_WIDTH, DISPLAY_WIDTH, LARGE_WIDTH)
 WEBP_QUALITY = 80
-# Derivatives built for existing images per watcher scan (5 s apart).
-DERIVATIVE_BACKFILL_PER_SCAN = 5
 # Cloudflare cache purge for images that stop being public; both optional.
 CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
 CLOUDFLARE_ZONE_ID = os.getenv("CLOUDFLARE_ZONE_ID", "").strip()
@@ -52,8 +50,6 @@ ALLOWED_IMAGE_EXTENSIONS = {
     ".bmp",
     ".tiff",
 }
-
-POLL_INTERVAL_SECONDS = 5
 
 ADMIN_USERNAME_ENV = "ADMIN_USERNAME"
 ADMIN_PASSWORD_ENV = "ADMIN_PASSWORD"
@@ -311,12 +307,11 @@ def _parse_int_env(value: str | None, default: int) -> int:
         return default
 
 
-# Automatic (watcher) OpenAI retries for an image whose attempt left fields
+# Automatic OpenAI retries for an image whose attempt left fields
 # empty: at most AI_MAX_RETRIES more tries, AI_RETRY_DELAY_SECONDS apart.
-# Without a limit one failing image is re-uploaded on every poll.
 AI_MAX_RETRIES = max(0, _parse_int_env(os.getenv("AI_MAX_RETRIES"), 5))
 AI_RETRY_DELAY_SECONDS = max(
-    float(POLL_INTERVAL_SECONDS),
+    5.0,
     _parse_float_env(os.getenv("AI_RETRY_DELAY_SECONDS"), 60.0),
 )
 

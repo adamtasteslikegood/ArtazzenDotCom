@@ -11,7 +11,7 @@ ArtazzenDotCom is a FastAPI + Jinja2 artwork gallery and curation platform. Imag
 - Admin dashboard (`/admin`) for uploads, metadata review, curation, and AI configuration.
 - Per-image JSON sidecars validated against `ImageSidecar.schema.json`; no centralized manifest.
 - SEO: canonical URLs, Open Graph + Twitter Card tags, JSON-LD (`VisualArtwork`, `BreadcrumbList`), dynamic sitemap, and robots.txt.
-- Startup background watcher keeps the pending review queue fresh.
+- Event-driven intake prepares new artwork without polling the image volume.
 - Optional OpenAI-powered title and description generation with per-field regeneration and preview mode.
 - "Techno-Botanical" design system documented in `DESIGN.md`.
 
@@ -45,7 +45,7 @@ app/
   media.py               # Image URLs, cache headers, WebP derivatives, CDN purge
   ai_metadata.py         # OpenAI prompt/request/populate pipeline
   curation.py            # Collections + series registries, migration, dedup
-  watcher.py             # Pending-file detection and background poll
+  watcher.py             # Targeted intake, pending index and explicit recovery
   seo.py                 # Canonical URLs, OG/Twitter context, JSON-LD builders
   security.py            # Basic auth dependency + security headers
   routes_admin.py        # All /admin routes (APIRouter)
@@ -84,6 +84,7 @@ Module layering (no cycles): `config -> sidecars -> media -> ai_metadata -> cura
 | `/admin/import-path`           | POST     | Import from filesystem                   |
 | `/admin/metadata/{image_name}` | POST     | Save image metadata                      |
 | `/admin/api/new-files`         | GET      | JSON: pending files                      |
+| `/admin/reconcile`             | POST     | Queue a volume discovery pass (admin)    |
 | `/admin/api/collections`       | GET/POST | Collections registry CRUD                |
 | `/admin/api/series`            | GET/POST | Series registry CRUD                     |
 | `/admin/config`                | GET/POST | AI config CRUD                           |
@@ -92,8 +93,8 @@ Module layering (no cycles): `config -> sidecars -> media -> ai_metadata -> cura
 
 ## Metadata Workflow
 
-1. Drop images into `Static/images/` (or the directory set by `IMAGES_DIR`). Supported formats: JPG/JPEG, PNG, GIF, WEBP, BMP, TIFF.
-2. The background watcher detects new files and creates a JSON sidecar (same filename, `.json` extension) with required fields:
+1. Upload or import through the admin, or copy files into `IMAGES_DIR` and request discovery as described below. Supported formats: JPG/JPEG, PNG, GIF, WebP, BMP, TIFF.
+2. Intake creates a missing JSON sidecar (same filename, `.json` extension) with required fields:
    - `title` (string)
    - `description` (string)
    - `ai_generated` (boolean)
@@ -102,6 +103,15 @@ Module layering (no cycles): `config -> sidecars -> media -> ai_metadata -> cura
    - `detected_at` (Unix epoch seconds, number)
 3. The admin review page (`/admin/review`) lets you edit metadata, approve/hide items, assign collections, and save changes atomically.
 4. Sidecars validate against `ImageSidecar.schema.json`. Run `python manage_sidecars.py validate` after any manual edits.
+
+### When artwork is processed
+
+Catalog text comes only from the sidecar, a curator, or configured AI. Missing or empty catalog fields are never inferred from embedded EXIF/IPTC/XMP. Originals are not modified; rendering a WebP still decodes pixels and handles orientation, size, transparency and compatible RGB color profiles. Each derivative set has a build record in `.derived/`. Existing WebPs without a record fall back to the original until their one-time rebuild.
+
+- **Admin writes:** committed uploads/imports, replacements and edits notify intake about the affected filenames. The response need not wait for WebP encoding or automatic AI. Before a derivative is ready the site serves the original. Admin reads and gallery requests never start intake. The review list is a snapshot and may still be filling during startup; use Refresh to see later results, not to start new work. Public delivery always checks the current approval status.
+- **Direct volume changes:** there is **no filesystem listener or periodic scan**. After copying, replacing, editing or removing files out of band, use the review dashboard’s discovery action or authenticated `POST /admin/reconcile`, then refresh the list. Finish the entire copy first (prefer staging plus atomic rename). Reconciliation also runs once on startup and when AI settings change. An approved sidecar can affect the public gallery immediately, before discovery; use pending status for unreviewed files. Direct edits bypass the admin’s CDN purge: use the admin to take a previously public work down.
+- **Backfill and recovery:** a discovery pass lists the volume, indexes pending entries in batches, and queues individual files for a single background consumer. Duplicate queued names collapse; a change arriving during processing schedules a follow-up. The worker exits when done. Overlapping discovery requests coalesce. Shutdown finishes current work; the next startup reconstructs pending and unfinished work from the volume. Correct a broken file or permissions and request discovery again. No DB or external queue is needed; this design targets **one app process per volume**.
+- **AI:** automatic calls still only fill missing eligible fields when enabled. Each retryable failure can schedule a delayed wake for that image alone (`AI_RETRY_DELAY_SECONDS`, `AI_MAX_RETRIES`); a timeout or incomplete reply tied to unchanged request settings does not schedule a retry. A missing key or disabled AI does not spin. Attempt timestamps/settings survive in the sidecar; as before, the retry counter is process-local and a restart can grant more attempts. Manual regeneration remains available. A hard stop after the provider accepts a request but before its result reaches disk can repeat that request after recovery; this is not exactly-once billing.
 
 ## AI Metadata Support
 
