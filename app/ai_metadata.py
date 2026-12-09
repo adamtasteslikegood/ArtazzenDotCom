@@ -468,7 +468,7 @@ def _retry_key(image_path: Path) -> str:
     return os.path.realpath(os.fspath(image_path))
 
 
-# Images with a writing AI request under way (watcher or admin regenerate).
+# Images with an AI request under way (including admin previews).
 _in_flight: set[str] = set()
 _in_flight_lock = threading.Lock()
 _on_release: dict[str, Callable[[], None]] = {}
@@ -486,7 +486,7 @@ def after_current_request(image_path: Path, wake: Callable[[], None]) -> None:
 
 @contextmanager
 def _claim_request(image_path: Path) -> Iterator[bool]:
-    """Claim an image for one writing AI request; yields False if taken."""
+    """Claim an image for one AI request; yields False if taken."""
     key = _retry_key(image_path)
     with _in_flight_lock:
         claimed = key not in _in_flight
@@ -757,19 +757,23 @@ def _persist_populated_fields(
     cycle is atomic against other writers.
     """
     with sidecars.sidecar_mutation_lock.held():
-        fresh = sidecars._load_metadata(image_path)
-        for field in applied_fields:
+        fresh = sidecars._load_metadata(image_path, strict=True)
+        applied = {
+            field
+            for field in applied_fields
+            if not fresh.get(field)
+            or (field != "tags" and not str(fresh[field]).strip())
+        }
+        for field in applied:
             fresh[field] = metadata[field]
         fresh["ai_details"] = metadata.get("ai_details", {})
-        if metadata.get("ai_generated"):
+        if applied:
             fresh["ai_generated"] = True
         else:
             fresh.setdefault("ai_generated", False)
         # Union only what THIS call generated: the pre-call snapshot's
         # ai_fields could resurrect provenance a concurrent admin edit
         # deliberately removed.
-        fresh["ai_fields"] = sorted(
-            set(fresh.get("ai_fields", [])) | set(applied_fields)
-        )
+        fresh["ai_fields"] = sorted(set(fresh.get("ai_fields", [])) | applied)
         sidecars._write_sidecar(image_path, fresh)
         return fresh

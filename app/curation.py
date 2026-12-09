@@ -67,15 +67,15 @@ def _mutate_sidecar(image_path: Path, json_path: Path, mutate) -> bool:
     returns True when it changed something worth writing.
     """
     with sidecars.sidecar_mutation_lock.held():
-        fresh: dict[str, Any] = {}
-        if json_path.exists():
-            try:
-                loaded = json.loads(json_path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    fresh = loaded
-            except (json.JSONDecodeError, OSError) as exc:
-                logger.warning("Unable to re-read sidecar %s: %s", json_path, exc)
-                return False
+        if image_path.is_symlink() or not image_path.is_file():
+            return False
+        try:
+            fresh = sidecars._read_sidecar(json_path)
+        except FileNotFoundError:
+            return False
+        except (ValueError, OSError) as exc:
+            logger.warning("Unable to re-read sidecar %s: %s", json_path, exc)
+            return False
         if mutate(fresh):
             sidecars._write_sidecar(image_path, fresh)
             return True
@@ -221,18 +221,20 @@ def _iter_image_sidecars():
         return
     for name in sorted(names):
         image_path = config.IMAGES_DIR / name
-        if not (image_path.is_file() and sidecars._allowed_image(name)):
+        if not (
+            sidecars._allowed_image(name)
+            and not image_path.is_symlink()
+            and image_path.is_file()
+        ):
             continue
         json_path = image_path.with_suffix(".json")
-        data: dict[str, Any] = {}
-        if json_path.exists():
-            try:
-                loaded = json.loads(json_path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    data = loaded
-            except (json.JSONDecodeError, OSError) as exc:
-                logger.warning("Unable to read sidecar %s: %s", json_path, exc)
-                continue
+        try:
+            data = sidecars._read_sidecar(json_path)
+        except FileNotFoundError:
+            data = {}
+        except (ValueError, OSError) as exc:
+            logger.warning("Unable to read sidecar %s: %s", json_path, exc)
+            continue
         yield image_path, json_path, data
 
 
@@ -355,7 +357,7 @@ def collections_for_image(filename: str) -> list[dict[str, Any]]:
 
 
 @_locked_mutation
-def sync_series_mirrors() -> int:
+def sync_series_mirrors(*, changed_names: list[str] | None = None) -> int:
     """Re-sync every sidecar's ``series`` array from the registry.
 
     The registry is authoritative; drifted sidecars are repaired.
@@ -383,6 +385,8 @@ def sync_series_mirrors() -> int:
 
         if _mutate_sidecar(image_path, json_path, _apply):
             changed += 1
+            if changed_names is not None:
+                changed_names.append(image_path.name)
     return changed
 
 
@@ -487,7 +491,7 @@ def upsert_collection(entry: dict[str, Any]) -> dict[str, Any]:
 
 
 @_locked_mutation
-def delete_collection(slug: str) -> None:
+def delete_collection(slug: str, *, changed_names: list[str] | None = None) -> None:
     """Delete a collection: children re-parent to its parent; sidecar
     memberships are removed. Refuses when it owns series and has no parent
     to hand them to (delete or re-own the series first)."""
@@ -530,11 +534,17 @@ def delete_collection(slug: str) -> None:
                 return True
             return False
 
-        _mutate_sidecar(image_path, json_path, _remove)
+        if (
+            _mutate_sidecar(image_path, json_path, _remove)
+            and changed_names is not None
+        ):
+            changed_names.append(image_path.name)
 
 
 @_locked_mutation
-def upsert_series(entry: dict[str, Any]) -> dict[str, Any]:
+def upsert_series(
+    entry: dict[str, Any], *, changed_names: list[str] | None = None
+) -> dict[str, Any]:
     """Create or update a series registry entry; re-syncs sidecar mirrors."""
     slug = str(entry.get("id") or "").strip() or slugify(str(entry.get("title", "")))
     if not SLUG_RE.match(slug):
@@ -575,18 +585,18 @@ def upsert_series(entry: dict[str, Any]) -> dict[str, Any]:
     else:
         reg["series"].append(clean)
     save_series(reg)
-    sync_series_mirrors()
+    sync_series_mirrors(changed_names=changed_names)
     return clean
 
 
 @_locked_mutation
-def delete_series(slug: str) -> None:
+def delete_series(slug: str, *, changed_names: list[str] | None = None) -> None:
     reg = load_series()
     if slug not in _by_id(reg, "series"):
         raise KeyError(slug)
     reg["series"] = [s for s in reg["series"] if s.get("id") != slug]
     save_series(reg)
-    sync_series_mirrors()
+    sync_series_mirrors(changed_names=changed_names)
 
 
 # --- Validation ------------------------------------------------------------

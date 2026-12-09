@@ -9,6 +9,7 @@ import time
 from contextlib import asynccontextmanager
 from html import unescape
 from pathlib import Path
+from unittest.mock import AsyncMock
 from urllib.parse import quote, urlparse
 from xml.etree import ElementTree
 
@@ -32,7 +33,7 @@ def _basic_auth_header(username: str = "admin", password: str = "testpass") -> d
 @pytest.fixture(scope="function")
 def client():
     """Create a TestClient instance for the app."""
-    with TestClient(app) as c:
+    with TestClient(gallery_app.create_app()) as c:
         yield c
 
 
@@ -522,8 +523,8 @@ def test_regenerate_metadata_does_not_expose_exception_details(monkeypatch, tmp_
     )
     monkeypatch.setattr(
         gallery_app.watcher,
-        "new_files_detected",
-        lambda: [{"name": "fresh-state.jpg"}],
+        "get_pending_files",
+        AsyncMock(return_value=[{"name": "fresh-state.jpg"}]),
     )
     body = json.dumps({"images": ["safe.jpg"]}).encode("utf-8")
 
@@ -559,7 +560,7 @@ def test_upload_without_size_attribute_uses_streaming_limit(monkeypatch, tmp_pat
     image_root = tmp_path / "images"
     image_root.mkdir()
     monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
 
     class UploadWithoutSize:
         filename = "no-size.png"
@@ -603,8 +604,8 @@ def test_import_returns_refreshed_pending_state(monkeypatch, tmp_path):
     monkeypatch.setattr(gallery_app.config, "IMPORT_ROOT", import_root)
     monkeypatch.setattr(
         gallery_app.watcher,
-        "new_files_detected",
-        lambda: [{"name": "fresh-state.jpg"}],
+        "changed",
+        AsyncMock(return_value=[{"name": "fresh-state.jpg"}]),
     )
     request = Request(
         {
@@ -2152,11 +2153,11 @@ def test_preview_regenerate_does_not_trigger_refresh(monkeypatch, tmp_path):
     )
     refresh_calls = []
 
-    async def recording_refresh(request):
-        refresh_calls.append(True)
+    async def recording_refresh(request, *names):
+        refresh_calls.append(names)
         return []
 
-    monkeypatch.setattr(gallery_app.watcher, "refresh_pending_files", recording_refresh)
+    monkeypatch.setattr(gallery_app.watcher, "changed", recording_refresh)
 
     response = asyncio.run(
         gallery_app.regenerate_ai_metadata(
@@ -2182,7 +2183,7 @@ def test_preview_regenerate_does_not_trigger_refresh(monkeypatch, tmp_path):
             _=None,
         )
     )
-    assert refresh_calls == [True]
+    assert refresh_calls == [("a.jpg",)]
 
 
 def test_series_requires_existing_collection(tmp_path, monkeypatch):
@@ -2963,7 +2964,7 @@ def test_regenerate_force_failure_leaves_sidecar_unchanged(monkeypatch, tmp_path
             "ai_details": {"status": "error_parse"},
         },
     )
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
 
     response = asyncio.run(
         gallery_app.regenerate_ai_metadata(
@@ -2996,7 +2997,7 @@ def test_regenerate_preview_returns_values_without_write(monkeypatch, tmp_path):
             "ai_details": {"status": "success"},
         },
     )
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
 
     response = asyncio.run(
         gallery_app.regenerate_ai_metadata(
@@ -3033,7 +3034,7 @@ def test_regenerate_success_writes_once(monkeypatch, tmp_path):
             "ai_details": {"status": "success"},
         },
     )
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
 
     image_path = image_root / "regen_test.jpg"
     retry_key = str(image_path)
@@ -3086,7 +3087,7 @@ def test_regenerate_resets_watcher_budget_with_relative_images_dir(
             "ai_details": {"status": "success"},
         },
     )
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
 
     watcher_path = image_root / "regen_test.jpg"
     resolved_path = gallery_app.sidecars._resolve_image_path("regen_test.jpg")
@@ -3144,8 +3145,8 @@ def test_regenerate_with_fields_preserves_omitted_target(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(
         gallery_app.watcher,
-        "new_files_detected",
-        list,
+        "changed",
+        AsyncMock(return_value=[]),
     )
 
     response = asyncio.run(
@@ -3183,7 +3184,7 @@ def test_forced_regenerate_reports_success_without_requested_fields_as_error(
             "ai_details": {"status": "success"},
         },
     )
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
 
     response = asyncio.run(
         gallery_app.regenerate_ai_metadata(
@@ -3387,7 +3388,7 @@ def test_upload_duplicate_detected_and_reported(monkeypatch, tmp_path):
     payload = b"duplicate content"
     (image_root / "dup.png").write_bytes(payload)
     monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
 
     request = Request(
         {
@@ -3427,7 +3428,7 @@ def test_upload_duplicate_force_overwrites(monkeypatch, tmp_path):
     image_root.mkdir()
     (image_root / "dup.png").write_bytes(b"old content here")
     monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
 
     new_payload = b"old content here"  # same size triggers dup
 
@@ -3478,7 +3479,7 @@ def test_import_duplicate_preserves_paired_sidecar(monkeypatch, tmp_path):
 
     monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
     monkeypatch.setattr(gallery_app.config, "IMPORT_ROOT", import_root)
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
 
     request = Request(
         {
@@ -3529,25 +3530,27 @@ def test_accept_all_approves_pending(monkeypatch, tmp_path):
 
     from app.routes_admin import accept_all_pending
 
-    app.state.pending_images = [{"name": "pend.jpg"}]
-    try:
-        request = Request(
-            {
-                "type": "http",
-                "method": "POST",
-                "path": "/admin/api/accept-all",
-                "headers": [],
-                "app": app,
-            }
-        )
-        response = asyncio.run(accept_all_pending(request, _=None))
-        data = json.loads(response.body)
-        assert data["count"] == 1
+    monkeypatch.setattr(
+        gallery_app.watcher,
+        "get_pending_files",
+        AsyncMock(return_value=[{"name": "pend.jpg"}]),
+    )
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/admin/api/accept-all",
+            "headers": [],
+            "app": app,
+        }
+    )
+    response = asyncio.run(accept_all_pending(request, _=None))
+    data = json.loads(response.body)
+    assert data["count"] == 1
 
-        updated = json.loads(sidecar.read_text())
-        assert updated["status"] == "approved"
-    finally:
-        app.state.pending_images = []
+    updated = json.loads(sidecar.read_text())
+    assert updated["status"] == "approved"
 
 
 # ---------------------------------------------------------------------------
@@ -4277,11 +4280,13 @@ def test_upload_creates_derivatives(authed_client, tmp_path, monkeypatch):
     )
     assert response.status_code == 200
     assert response.json()["saved"] == ["up.jpg"]
+    authed_client.portal.call(app.state.intake.idle)
     assert _derived_size("up.jpg", 480) == (480, 240)
     assert _derived_size("up.jpg", 1600) == (1600, 800)
     pending = response.json()["pending"]
-    assert pending[0]["url"] == "/admin/image/up.jpg"
-    assert pending[0]["thumb_url"] == "/admin/image/up.jpg?w=480"
+    row = next(item for item in pending if item["name"] == "up.jpg")
+    assert row["url"] == "/admin/image/up.jpg"
+    assert row["thumb_url"] == "/admin/image/up.jpg?w=480"
     assert (image_root / "up.json").is_file()
 
 
@@ -4682,6 +4687,7 @@ def test_forced_reimport_with_same_mtime_rebuilds_derivatives(
 
     first = authed_client.post("/admin/import-path", data={"path": "art.jpg"})
     assert first.json()["copied"] == ["art.jpg"]
+    authed_client.portal.call(app.state.intake.idle)
     assert _derived_size("art.jpg", 480) == (480, 240)
 
     Image.new("RGB", (1000, 1000), (200, 9, 9)).save(source)
@@ -4690,6 +4696,7 @@ def test_forced_reimport_with_same_mtime_rebuilds_derivatives(
         "/admin/import-path?force=true", data={"path": "art.jpg"}
     )
     assert second.json()["copied"] == ["art.jpg"]
+    authed_client.portal.call(app.state.intake.idle)
     assert _derived_size("art.jpg", 480) == (480, 480)
     assert _derived_size("art.jpg", 1600) == (1000, 1000)
     assert not media.derivative_path("art.jpg", 2560).exists()
@@ -4994,12 +5001,6 @@ async def test_regenerate_does_not_block_event_loop(monkeypatch, tmp_path):
 def test_review_page_does_not_call_openai(monkeypatch, tmp_path):
     """Loading the review page never sends an AI request (#250)."""
 
-    async def idle_watcher(_app):
-        # The real watcher is expected to call OpenAI for this image; keep it
-        # out so only the page loads are measured.
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(gallery_app.watcher, "_watch_image_directory", idle_watcher)
     monkeypatch.setenv("ADMIN_PASSWORD", "testpass")
     image_root = tmp_path / "images"
     image_root.mkdir()
@@ -5021,11 +5022,15 @@ def test_review_page_does_not_call_openai(monkeypatch, tmp_path):
         gallery_app.ai_metadata, "_request_openai_metadata", failing_request
     )
 
-    with TestClient(app) as authed_client:
+    # A client without lifespan isolates the GETs from the startup reconcile.
+    authed_client = TestClient(app)
+    try:
         authed_client.headers.update(_basic_auth_header())
         for _ in range(3):
             response = authed_client.get("/admin/review/blank.jpg")
             assert response.status_code == 200
+    finally:
+        authed_client.close()
     assert calls == []
     assert 'data-field="title"' in response.text
 
@@ -5220,7 +5225,7 @@ def test_regenerate_keeps_edits_made_during_the_request(monkeypatch, tmp_path):
     image_root.mkdir()
     sidecar = _write_regen_sidecar(image_root)
     monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
 
     def populate_while_admin_approves(path, meta, only_fields=None, persist=True):
         current = json.loads(sidecar.read_text())
@@ -5271,7 +5276,7 @@ def test_regenerate_discards_result_when_image_is_replaced(monkeypatch, tmp_path
     before = sidecar.read_bytes()
     image_path = image_root / "regen_test.jpg"
     monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
 
     def populate_while_image_is_replaced(path, meta, only_fields=None, persist=True):
         image_path.write_bytes(b"replacement image bytes")
@@ -5462,13 +5467,18 @@ def test_delete_waits_for_a_watcher_write_in_progress(monkeypatch, tmp_path):
     monkeypatch.setattr(
         gallery_app.ai_metadata, "_persist_populated_fields", slow_persist
     )
-    scan = threading.Thread(target=gallery_app.watcher._scan_pending_files)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
+    scan = threading.Thread(
+        target=gallery_app.watcher._process_file, args=(image_path.name,)
+    )
     scan.start()
     assert writing.wait(timeout=2)
 
     async def delete_without_blocking_the_loop():
         task = asyncio.create_task(
-            routes_admin.soft_delete_image("gone.jpg", BackgroundTasks(), _=None)
+            routes_admin.soft_delete_image(
+                "gone.jpg", BackgroundTasks(), _regen_request({}), _=None
+            )
         )
         await asyncio.sleep(0.05)
         assert not task.done()
@@ -5489,7 +5499,7 @@ def test_cancelled_regenerate_keeps_claim_until_worker_finishes(monkeypatch, tmp
     image_root.mkdir()
     _write_regen_sidecar(image_root)
     monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
     started = threading.Event()
     release = threading.Event()
 
@@ -5547,7 +5557,7 @@ def test_cancelled_regenerate_keeps_claim_until_merge_finishes(monkeypatch, tmp_
     image_root.mkdir()
     _write_regen_sidecar(image_root)
     monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
     started = threading.Event()
     release = threading.Event()
     resets = []
@@ -5612,7 +5622,7 @@ def test_regenerate_refuses_image_with_request_in_flight(monkeypatch, tmp_path):
     image_root.mkdir()
     _write_regen_sidecar(image_root)
     monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
     calls = []
 
     def counting_populate(path, meta, only_fields=None, persist=True):
@@ -5635,8 +5645,8 @@ def test_regenerate_refuses_image_with_request_in_flight(monkeypatch, tmp_path):
         assert payload["errors"][0]["error"].startswith("An AI request")
         assert calls == []
 
-        # Previews write nothing, so they are not held back.
-        asyncio.run(
+        # Previews also cost a request and share the claim.
+        response = asyncio.run(
             gallery_app.regenerate_ai_metadata(
                 _regen_request(
                     {
@@ -5648,7 +5658,10 @@ def test_regenerate_refuses_image_with_request_in_flight(monkeypatch, tmp_path):
                 _=None,
             )
         )
-        assert calls == [1]
+        assert json.loads(response.body)["errors"][0]["error"].startswith(
+            "An AI request"
+        )
+        assert calls == []
 
 
 def test_watcher_skips_image_with_request_in_flight(monkeypatch, tmp_path):
@@ -5684,7 +5697,7 @@ def test_forced_regenerate_keeps_provenance_for_unchanged_value(monkeypatch, tmp
     image_root.mkdir()
     sidecar = _write_regen_sidecar(image_root)
     monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         gallery_app.ai_metadata,
         "_populate_missing_metadata",
@@ -5716,7 +5729,7 @@ def test_forced_regenerate_preserves_field_omitted_from_success(monkeypatch, tmp
     image_root.mkdir()
     sidecar = _write_regen_sidecar(image_root)
     monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         gallery_app.ai_metadata,
         "_populate_missing_metadata",
@@ -5848,7 +5861,7 @@ def test_regenerate_does_not_claim_ai_when_every_field_was_edited(
     image_root.mkdir()
     sidecar = _write_regen_sidecar(image_root)
     monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
 
     def populate_while_admin_types(path, meta, only_fields=None, persist=True):
         current = json.loads(sidecar.read_text())
@@ -5889,7 +5902,7 @@ def test_regenerate_marks_provenance_for_whitespace_only_field(monkeypatch, tmp_
     current["caption"] = "   "
     sidecar.write_text(json.dumps(current))
     monkeypatch.setattr(gallery_app.config, "IMAGES_DIR", image_root)
-    monkeypatch.setattr(gallery_app.watcher, "new_files_detected", list)
+    monkeypatch.setattr(gallery_app.watcher, "changed", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         gallery_app.ai_metadata,
         "_populate_missing_metadata",
