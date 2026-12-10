@@ -540,6 +540,9 @@ def postprocess(
                 full = out.resize(expected, Image.LANCZOS) if prefit > 1 else out
                 box = analysis.crop_box(job["mode"], tuple(job["base"]), scale)
                 master = full.crop(box) if box else full.copy()
+                if full is not out:
+                    full.close()
+                out.close()
         finally:
             Image.MAX_IMAGE_PIXELS = previous_limit
     if master.mode not in ("RGB", "RGBA", "L"):
