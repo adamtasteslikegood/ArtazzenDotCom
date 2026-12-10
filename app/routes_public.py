@@ -30,7 +30,7 @@ async def robots_txt():
 
 
 @router.get("/sitemap.xml")
-async def sitemap_xml():
+def sitemap_xml():
     site = config.SITE_URL.rstrip("/")
     root = ElementTree.Element(
         "urlset",
@@ -129,7 +129,7 @@ def _latest_lastmod(paths: list[Path]) -> str | None:
 
 
 @router.get("/collections", response_class=HTMLResponse)
-async def collections_index(request: Request):
+def collections_index(request: Request):
     """Top-level collections grid."""
     collections = [
         {**entry, **curation.collection_cover(entry)}
@@ -152,7 +152,7 @@ async def collections_index(request: Request):
 
 
 @router.get("/collections/{slug}", response_class=HTMLResponse)
-async def collection_detail(request: Request, slug: str):
+def collection_detail(request: Request, slug: str):
     """A collection page: breadcrumb, sub-collections, series strips, grid."""
     view = curation.collection_view(slug)
     if view is None:
@@ -189,7 +189,7 @@ async def collection_detail(request: Request, slug: str):
 
 
 @router.get("/artwork/{image_filename}", response_class=HTMLResponse)
-async def artwork_detail(request: Request, image_filename: str):
+def artwork_detail(request: Request, image_filename: str):
     """
     Displays the details of a single piece of artwork.
     """
@@ -318,7 +318,7 @@ async def artwork_detail(request: Request, image_filename: str):
 
 
 @router.get("/", response_class=HTMLResponse)
-async def read_root(request: Request):
+def read_root(request: Request):
     """
     Handles requests to the root URL ('/').
     It gets the list of artwork files and renders the index.html template.
@@ -361,7 +361,7 @@ def _join_feature() -> dict[str, Any] | None:
 
 
 @router.get("/join", response_class=HTMLResponse)
-async def join(request: Request):
+def join(request: Request):
     """Membership and support page ("Join the Collective")."""
     context = {
         "request": request,

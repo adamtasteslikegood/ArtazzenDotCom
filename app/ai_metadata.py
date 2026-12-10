@@ -8,7 +8,7 @@ import re
 import textwrap
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from io import BytesIO
 from pathlib import Path
@@ -468,14 +468,25 @@ def _retry_key(image_path: Path) -> str:
     return os.path.realpath(os.fspath(image_path))
 
 
-# Images with a writing AI request under way (watcher or admin regenerate).
+# Images with an AI request under way (including admin previews).
 _in_flight: set[str] = set()
 _in_flight_lock = threading.Lock()
+_on_release: dict[str, Callable[[], None]] = {}
+
+
+def after_current_request(image_path: Path, wake: Callable[[], None]) -> None:
+    """Resume coalesced intake when an interactive claim ends, without polling."""
+    key = _retry_key(image_path)
+    with _in_flight_lock:
+        if key in _in_flight:
+            _on_release[key] = wake
+            return
+    wake()
 
 
 @contextmanager
 def _claim_request(image_path: Path) -> Iterator[bool]:
-    """Claim an image for one writing AI request; yields False if taken."""
+    """Claim an image for one AI request; yields False if taken."""
     key = _retry_key(image_path)
     with _in_flight_lock:
         claimed = key not in _in_flight
@@ -487,6 +498,9 @@ def _claim_request(image_path: Path) -> Iterator[bool]:
         if claimed:
             with _in_flight_lock:
                 _in_flight.discard(key)
+                wake = _on_release.pop(key, None)
+            if wake is not None:
+                wake()
 
 
 def _file_signature(image_path: Path) -> tuple[int, int, int]:
@@ -519,7 +533,23 @@ def _has_missing_ai_fields(metadata: dict[str, Any]) -> bool:
 
 
 def _auto_retry_due(image_path: Path, metadata: dict[str, Any]) -> bool:
-    """Whether the watcher may send this image to OpenAI now.
+    return _auto_retry_wait(image_path, metadata, reserve=True) == 0
+
+
+def _next_retry_delay(image_path: Path, metadata: dict[str, Any]) -> float | None:
+    """Schedule a one-shot wake only for an actual, still retryable attempt."""
+    if _retry_key(image_path) not in _auto_retries and not (
+        metadata.get("ai_details") or {}
+    ).get("attempted_at"):
+        return None
+    delay = _auto_retry_wait(image_path, metadata, reserve=False)
+    return max(1.0, delay) if delay is not None else None
+
+
+def _auto_retry_wait(
+    image_path: Path, metadata: dict[str, Any], *, reserve: bool
+) -> float | None:
+    """Seconds until eligible; None when blocked. Only a dispatch reserves budget.
 
     The first attempt is always allowed. After an attempt that left fields
     empty, at most AI_MAX_RETRIES further tries are made, each at least
@@ -530,7 +560,7 @@ def _auto_retry_due(image_path: Path, metadata: dict[str, Any]) -> bool:
     key = _retry_key(image_path)
     if not _has_missing_ai_fields(metadata):
         _auto_retries.pop(key, None)
-        return True
+        return 0
 
     ai_details = metadata.get("ai_details")
     status = ai_details.get("status") if isinstance(ai_details, dict) else ""
@@ -539,9 +569,9 @@ def _auto_retry_due(image_path: Path, metadata: dict[str, Any]) -> bool:
     # A first missing-key scan is still allowed through so its diagnostic can
     # be persisted; subsequent scans wait until a key becomes available.
     if not config._get_ai_config().get("enabled", True):
-        return False
+        return None
     if not _get_openai_api_key():
-        return not isinstance(ai_details, dict) or not ai_details
+        return 0 if not ai_details else None
     if status == "skipped_no_api_key":
         ai_details = None
 
@@ -549,7 +579,6 @@ def _auto_retry_due(image_path: Path, metadata: dict[str, Any]) -> bool:
     retry_state = _auto_retries.get(key)
     file_replaced = retry_state is not None and retry_state[0] != signature
     if file_replaced:
-        _auto_retries.pop(key, None)
         retry_state = None
 
     persisted_attempted_at = 0.0
@@ -574,9 +603,8 @@ def _auto_retry_due(image_path: Path, metadata: dict[str, Any]) -> bool:
     )
     if not file_replaced and status in _SETTINGS_BOUND_FAILURES and recorded_settings:
         if recorded_settings == _request_settings(config._get_ai_config()):
-            return False
+            return None
         if in_memory_attempted_at <= persisted_attempted_at:
-            _auto_retries.pop(key, None)
             retries = 0
             in_memory_attempted_at = 0.0
 
@@ -585,15 +613,17 @@ def _auto_retry_due(image_path: Path, metadata: dict[str, Any]) -> bool:
         # Reserve the initial dispatch before the request. If writing the
         # resulting sidecar fails, the in-memory timestamp still enforces the
         # delay and retry ceiling on later scans.
-        _auto_retries[key] = (signature, 0, time.time())
-        return True
+        if reserve:
+            _auto_retries[key] = (signature, 0, time.time())
+        return 0
     if retries >= config.AI_MAX_RETRIES:
-        return False
-    if time.time() - attempted_at < config.AI_RETRY_DELAY_SECONDS:
-        return False
-
-    _auto_retries[key] = (signature, retries + 1, time.time())
-    return True
+        return None
+    delay = config.AI_RETRY_DELAY_SECONDS - (time.time() - attempted_at)
+    if delay > 0:
+        return delay
+    if reserve:
+        _auto_retries[key] = (signature, retries + 1, time.time())
+    return 0
 
 
 def _populate_missing_metadata(
@@ -725,19 +755,23 @@ def _persist_populated_fields(
     cycle is atomic against other writers.
     """
     with sidecars.sidecar_mutation_lock.held():
-        fresh = sidecars._load_metadata(image_path)
-        for field in applied_fields:
+        fresh = sidecars._load_metadata(image_path, strict=True)
+        applied = {
+            field
+            for field in applied_fields
+            if not fresh.get(field)
+            or (field != "tags" and not str(fresh[field]).strip())
+        }
+        for field in applied:
             fresh[field] = metadata[field]
         fresh["ai_details"] = metadata.get("ai_details", {})
-        if metadata.get("ai_generated"):
+        if applied:
             fresh["ai_generated"] = True
         else:
             fresh.setdefault("ai_generated", False)
         # Union only what THIS call generated: the pre-call snapshot's
         # ai_fields could resurrect provenance a concurrent admin edit
         # deliberately removed.
-        fresh["ai_fields"] = sorted(
-            set(fresh.get("ai_fields", [])) | set(applied_fields)
-        )
+        fresh["ai_fields"] = sorted(set(fresh.get("ai_fields", [])) | applied)
         sidecars._write_sidecar(image_path, fresh)
         return fresh

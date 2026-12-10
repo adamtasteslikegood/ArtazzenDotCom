@@ -86,7 +86,6 @@ from app.sidecars import (  # noqa: F401
     _atomic_write_json,
     _coerce_bool,
     _ensure_sidecar,
-    _extract_exif_metadata,
     _load_metadata,
     _load_schema,
     _resolve_image_path,
@@ -96,12 +95,6 @@ from app.sidecars import (  # noqa: F401
     _write_sidecar,
     get_artwork_files,
 )
-from app.watcher import (  # noqa: F401
-    _refresh_pending_files,
-    _watch_image_directory,
-    get_pending_files,
-    new_files_detected,
-    refresh_pending_files,
-)
+from app.watcher import get_pending_files  # noqa: F401
 
 app = create_app()
