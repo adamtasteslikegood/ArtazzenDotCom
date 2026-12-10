@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- The upscaler can run prepare and post-processing image work in short-lived child processes. Set `UPSCALER_ISOLATE_IMAGE_JOBS=1` to try it on staging; it is off by default.
 - Gallery intake now processes committed admin changes by filename instead of scanning every five seconds. Use the admin discovery action after out-of-band volume changes; startup also recovers missed work. Ordinary reads never start automatic AI or build derivatives.
 - Catalog fields are read from sidecars, never harvested from embedded image metadata. WebP processing still respects image orientation and transparency and does not alter originals.
 
