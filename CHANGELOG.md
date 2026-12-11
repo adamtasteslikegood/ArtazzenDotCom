@@ -4,11 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
 ### Changed
 
-- The upscaler can run prepare and post-processing image work in short-lived child processes. Set `UPSCALER_ISOLATE_IMAGE_JOBS=1` to try it on staging; it is off by default.
-- Gallery intake now processes committed admin changes by filename instead of scanning every five seconds. Use the admin discovery action after out-of-band volume changes; startup also recovers missed work. Ordinary reads never start automatic AI or build derivatives.
-- Catalog fields are read from sidecars, never harvested from embedded image metadata. WebP processing still respects image orientation and transparency and does not alter originals.
+- Gallery intake queues committed admin changes by filename on one worker instead of scanning every five seconds. After direct volume changes, finish copying files, click **Discover files** in admin review, then refresh. Startup also reconciles the volume. Ordinary reads never start automatic AI or build derivatives.
+- Catalog fields come from JSON sidecars, not embedded EXIF, IPTC or XMP. WebP rendering still respects orientation and transparency without modifying originals.
+- The upscaler releases decoded image buffers before writing the master. Running image phases in short-lived child processes is opt-in (`UPSCALER_ISOLATE_IMAGE_JOBS=1`); the default remains in-process.
+
+### Rollout
+
+- WebPs without build records regenerate once in the background. Approved images may temporarily serve originals, increasing transfer and processing costs. No new gallery settings are required.
+- Removing the timer does not guarantee lower idle RAM or service sleep. Background work and retries can be delayed while a service sleeps.
+- Regression tests cover targeted intake, discovery, sidecar reads and derivative recovery. Staging smoke checks after the intake change returned 200 for the gallery, a WebP thumbnail and `robots.txt`; they did not establish that all derivatives had rebuilt.
 
 ## [0.5.0] - 2026-12-06
 
