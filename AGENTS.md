@@ -353,32 +353,36 @@ Railway can spin up isolated environments for each pull request, giving reviewer
 
 ### Environment Variable Matrix
 
-| Variable                      | Production                                                   | PR Preview                   |
-| ----------------------------- | ------------------------------------------------------------ | ---------------------------- |
-| `IMAGES_DIR`                  | `/data/images` (volume)                                      | `/data/images` (own volume)  |
-| `IMPORT_ROOT`                 | `/data/images/imports` or another approved staging directory | unset (uses `imports/`)      |
-| `ADMIN_USERNAME`              | `admin`                                                      | `admin`                      |
-| `ADMIN_PASSWORD`              | production secret                                            | shared test password         |
-| `MY_OPENAI_API_KEY`           | production key                                               | test key or unset            |
-| `OPENAI_IMAGE_METADATA_MODEL` | `gpt-6-luna`                                                 | `gpt-6-luna`                 |
-| `MAX_UPLOAD_SIZE_MB`          | `50`                                                         | `50`                         |
-| `CLOUDFLARE_API_TOKEN`        | Cache Purge token                                            | unset (no purge)             |
-| `CLOUDFLARE_ZONE_ID`          | artazzen.com zone id                                         | unset                        |
-| `FIRE_OPAL_PAYLINK_URL`       | GoDaddy/PayPal pay link                                      | unset or same link           |
-| `SUPPORT_LINKS`               | sponsorship links                                            | unset or same links          |
-| `JOIN_FEATURE_IMAGE`          | file name of an approved image                               | unset (first artwork)        |
-| `SEED_ARCHIVE_URL`            | unset                                                        | inherited from `staging-dev` |
-| `SEED_S3_*`                   | unset                                                        | unset (never on Railway)     |
-| `PORT`                        | set by Railway                                               | set by Railway               |
+| Variable                      | Production                                                   | PR Preview                  |
+| ----------------------------- | ------------------------------------------------------------ | --------------------------- |
+| `IMAGES_DIR`                  | `/data/images` (volume)                                      | `/data/images` (own volume) |
+| `IMPORT_ROOT`                 | `/data/images/imports` or another approved staging directory | unset (uses `imports/`)     |
+| `ADMIN_USERNAME`              | `admin`                                                      | `admin`                     |
+| `ADMIN_PASSWORD`              | production secret                                            | shared test password        |
+| `MY_OPENAI_API_KEY`           | production key                                               | test key or unset           |
+| `OPENAI_IMAGE_METADATA_MODEL` | `gpt-6-luna`                                                 | `gpt-6-luna`                |
+| `MAX_UPLOAD_SIZE_MB`          | `50`                                                         | `50`                        |
+| `CLOUDFLARE_API_TOKEN`        | Cache Purge token                                            | unset (no purge)            |
+| `CLOUDFLARE_ZONE_ID`          | artazzen.com zone id                                         | unset                       |
+| `FIRE_OPAL_PAYLINK_URL`       | GoDaddy/PayPal pay link                                      | unset or same link          |
+| `SUPPORT_LINKS`               | sponsorship links                                            | unset or same links         |
+| `JOIN_FEATURE_IMAGE`          | file name of an approved image                               | unset (first artwork)       |
+| `SEED_ARCHIVE_URL`            | unset                                                        | inherited from base env     |
+| `SEED_S3_*`                   | unset                                                        | unset (never on Railway)    |
+| `PORT`                        | set by Railway                                               | set by Railway              |
 
 ### Seeding preview images
 
 A new preview's image volume is empty. Two ways to fill it:
 
-**Automatically, from a seed archive.** `railway.json` gives pull-request
-environments (and only those) the start command
-`python scripts/seed_images.py start`. It downloads one archive, unpacks it
-into `IMAGES_DIR` and then runs the `Procfile`'s web command. It runs in the
+**Automatically, from a seed archive.** Pull-request environments are copies
+of `pr-preview-base-env`, a base environment kept only for that, and
+`.railway/railway.ts` gives it the start command
+`python scripts/seed_images.py start` (a branch without the script falls back
+to the `Procfile` line). In a pull-request environment it downloads one
+archive, unpacks it into `IMAGES_DIR` and then runs the `Procfile`'s web
+command. In the base itself it copies nothing and only runs the web command.
+`staging-dev` and production start from the `Procfile`. It runs in the
 start command because Railway does not mount volumes during a pre-deploy
 command. Files already on the volume are never overwritten, so edits made in a
 preview survive its next deploy. The one exception: while the volume still has
@@ -393,9 +397,9 @@ The archive lives in the `staging-dev` environment's storage bucket. A bucket
 has no file path or mount: it is reached over HTTPS, with credentials. Previews
 do not get those credentials. They get a presigned link:
 
-| Variable           | Set on                | Value                                |
-| ------------------ | --------------------- | ------------------------------------ |
-| `SEED_ARCHIVE_URL` | `staging-dev` service | the link printed by `push` or `link` |
+| Variable           | Set on                        | Value                                |
+| ------------------ | ----------------------------- | ------------------------------------ |
+| `SEED_ARCHIVE_URL` | `pr-preview-base-env` service | the link printed by `push` or `link` |
 
 - The link can read that one archive and nothing else. It cannot write, delete
   or list, so code running in a preview cannot change the seed. Anyone who has
@@ -411,11 +415,11 @@ do not get those credentials. They get a presigned link:
   or the environment is the production one. `start` also copies nothing unless
   the name ends in `-pr-<number>`, which is how Railway names pull-request
   environments, so it is safe as the start command of any environment.
-- **`railway.json` stops being read on 2027-01-01** (Railway has deprecated
-  Config as Code; its docs give that date as the hard cutoff for services that
-  already use the file). Its replacement, `.railway/railway.ts`, is applied to
-  one environment at a time and has no pull-request override. See `TODOS.md`
-  for the two ways to keep automatic seeding after that date.
+- **Railway reads `.railway/railway.ts` only when it is applied by hand**
+  (`railway config plan`, then `railway config apply`, one environment at a
+  time). A merge does not apply it. Infrastructure as Code has no
+  pull-request override, which is why the start command lives on
+  `pr-preview-base-env`. Steps are in `.railway/README.md`.
 
 Upload or refresh the archive from a machine that has the local seed set
 (`test_data/images`, never committed). This is the only place the bucket's
@@ -552,7 +556,7 @@ Static/                  # Mounted at /static (preserve capital S)
 artazzen-design-system/  # Design system spec and tokens
 scripts/                 # ahead-behind.sh, generate_agents_md.py, migrate_v2.py, migrate_v3.py,
                          # seed_images.py + seed-env-images.sh (fill a PR environment's volume)
-railway.json             # PR environments only: start through scripts/seed_images.py
+.railway/                # Railway IaC (railway.ts): applied by hand, never read on deploy
 docs/agent-handbook.md   # Agent Handbook source (imported by CLAUDE.md via @)
 .claude/                 # Claude Code hooks + settings
 tests/test_main.py       # Pytest suite
@@ -700,7 +704,7 @@ Images are always served from `/images` (`media.PublicImageFiles`), with or with
 
 ### PR environment images
 
-A PR environment's volume starts empty; the repository holds no artwork. `railway.json` makes PR environments (only) start with `python scripts/seed_images.py start`, which downloads the seed archive behind the read-only link in `SEED_ARCHIVE_URL` and unpacks it into `IMAGES_DIR` (never overwriting a file already on the volume, never in production) and then runs the `Procfile` web command. Staging and production start from the `Procfile` directly. `scripts/seed-env-images.sh` fills a volume by hand over `railway ssh`. Environments never hold the bucket's keys (`SEED_S3_*`): only `seed_images.py push` and `link` use them, on a trusted machine. Setup is in `BRANCHING_STRATEGY.md` under "Seeding preview images".
+A PR environment's volume starts empty; the repository holds no artwork. PR environments are copies of `pr-preview-base-env`, and `.railway/railway.ts` gives that base (only) the start command `python scripts/seed_images.py start` (with a Procfile fallback for branches without the script). In a PR environment that command downloads the seed archive behind the read-only link in `SEED_ARCHIVE_URL` and unpacks it into `IMAGES_DIR` (never overwriting a file already on the volume, never in production) and then runs the `Procfile` web command. In the base itself the seeder copies nothing, since only `<name>-pr-<n>` environments are seeded; `staging-dev` and production start from the `Procfile` directly. Railway reads `.railway/` only when `railway config apply` is run (see `.railway/README.md`). `scripts/seed-env-images.sh` fills a volume by hand over `railway ssh`. Environments never hold the bucket's keys (`SEED_S3_*`): only `seed_images.py push` and `link` use them, on a trusted machine. Setup is in `BRANCHING_STRATEGY.md` under "Seeding preview images".
 
 ### Cloudflare cache purge
 

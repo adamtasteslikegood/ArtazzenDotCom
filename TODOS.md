@@ -2,17 +2,16 @@
 
 ## Open
 
-- **Replace `railway.json` before 2027-01-01.** Railway stops reading Config as
-  Code files on that date (the hard cutoff in its docs; this file used to say
-  2026-12-01), and with it the pull-request-only start command that seeds
-  preview images. `scripts/seed_images.py start` already copies
-  nothing outside a `-pr-<number>` environment, so either of these keeps
-  seeding automatic: (a) change the `Procfile` web line to
-  `python scripts/seed_images.py start` and give the script the uvicorn
-  command, which keeps everything in the repository but puts the script on
-  production's start path; or (b) set that start command on the `staging-dev`
-  service in Railway, which previews inherit, with a fallback for branches
-  that do not have the script yet. Then delete `railway.json`.
+- **Apply `.railway/railway.ts` to `pr-preview-base-env` before 2027-01-01.**
+  High, infrastructure. `railway.json` is replaced by Railway Infrastructure as
+  Code: the seeding start command moves to `pr-preview-base-env`, the base
+  environment that previews copy, with a Procfile fallback. Railway never
+  reads `.railway/` on deploy, so nothing changes until `railway config plan`
+  and `railway config apply` are run by hand. Apply it before the change that
+  deletes `railway.json` is merged, or previews opened in between start
+  without seeding. Steps and what the plan should show are in
+  `.railway/README.md`. `SEED_ARCHIVE_URL` was not set on
+  `pr-preview-base-env` on 2026-12-09, so previews seed nothing until it is.
 
 - **Move originals to Cloudflare R2 or use Cloudflare Image Transformations.**
   Trigger: web egress from Railway above 10 GB/month after the image caching
@@ -30,6 +29,9 @@
 
 ## Completed
 
+- **Replaced `railway.json` with `.railway/railway.ts`** (2026-11-30). Railway's
+  docs give 2027-01-01 as the hard cutoff for Config as Code; the date this file
+  used to give was 2026-12-01.
 - **Replace the placeholder copy on `/join`.** Done on 2026-12-06: the
   bracketed drafts in `templates/join.html` were replaced with the membership
   copy, and a test fails if a bracketed placeholder comes back.

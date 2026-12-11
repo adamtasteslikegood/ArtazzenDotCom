@@ -26,3 +26,6 @@ test_data/
 
 # Upscaler local server-path import root
 services/upscaler/imports/
+
+# Railway IaC SDK (installed only to run railway config plan/apply)
+.railway/node_modules/

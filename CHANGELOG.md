@@ -9,6 +9,14 @@ All notable changes to this project will be documented in this file.
 - The upscaler can run prepare and post-processing image work in short-lived child processes. Set `UPSCALER_ISOLATE_IMAGE_JOBS=1` to try it on staging; it is off by default.
 - Gallery intake now processes committed admin changes by filename instead of scanning every five seconds. Use the admin discovery action after out-of-band volume changes; startup also recovers missed work. Ordinary reads never start automatic AI or build derivatives.
 - Catalog fields are read from sidecars, never harvested from embedded image metadata. WebP processing still respects image orientation and transparency and does not alter originals.
+- Railway settings moved from `railway.json` (Config as Code, deprecated) to
+  Infrastructure as Code in `.railway/railway.ts`. The seeding start command
+  for pull-request previews now belongs to `pr-preview-base-env`, the base
+  environment that previews copy, and falls back to the `Procfile` line on
+  branches without `scripts/seed_images.py`. `staging-dev` and production
+  still start from the `Procfile`.
+  Railway does not read `.railway/` on deploy: the file takes effect only when
+  `railway config apply` is run (`.railway/README.md`).
 
 ## [0.5.0] - 2026-12-06
 

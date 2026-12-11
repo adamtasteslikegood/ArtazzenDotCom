@@ -1,0 +1,8 @@
+{
+  "name": "artazzendotcom-railway-config",
+  "private": true,
+  "description": "Railway IaC SDK for .railway/railway.ts. Kept here, not at the repo root, so Railpack still builds the app as Python.",
+  "devDependencies": {
+    "railway": "3.17.0"
+  }
+}

@@ -1786,13 +1786,68 @@ def test_seed_start_pulls_only_in_pull_request_environments(monkeypatch):
     assert pulled == ["ArtazzenDotCom-pr-252"]
 
 
-def test_only_pr_environments_use_the_seeding_start_command():
-    railway = json.loads((REPO_ROOT / "railway.json").read_text())
-    assert railway["environments"] == {
-        "pr": {"deploy": {"startCommand": "python scripts/seed_images.py start"}}
-    }
-    # No base start command: staging and production keep the Procfile.
-    assert "deploy" not in railway
+def test_railway_iac_seeds_previews_through_the_preview_base_only():
+    # Config as Code is gone; Railway would still auto-detect a root file.
+    assert not (REPO_ROOT / "railway.json").exists()
+    assert not (REPO_ROOT / "railway.toml").exists()
+    source = (REPO_ROOT / ".railway" / "railway.ts").read_text()
+    assert "export const partial = 'ArtazzenDotCom';" in source
+    # Previews are copies of pr-preview-base-env, so only that base gets the
+    # seeding start command; staging-dev and production keep the Procfile.
+    assert "...(isPreviewBase ? { start: SEEDING_START_COMMAND } : {})" in source
+    assert "deploy: { startCommand:" not in source
+    assert "const isPreviewBase = ctx.isEnvironment('pr-preview-base-env');" in source
+    assert "isStaging" not in source
+    assert source.count("start: SEEDING_START_COMMAND") == 1
+    # Previews copy the base's variables, including the seed link.
+    assert "if (isPreviewBase) {" in source
+    assert "env.SEED_ARCHIVE_URL = preserve();" in source
+
+
+def _railway_iac_start_command() -> str:
+    source = (REPO_ROOT / ".railway" / "railway.ts").read_text()
+    match = re.search(r"const SEEDING_START_COMMAND =\n(.*?);\n", source, re.DOTALL)
+    assert match, "SEEDING_START_COMMAND not found in .railway/railway.ts"
+    parts = re.findall(r"'((?:[^'\\]|\\.)*)'", match.group(1))
+    return "".join(part.replace("\\'", "'") for part in parts)
+
+
+def test_railway_iac_start_command_falls_back_to_the_procfile(tmp_path):
+    import subprocess
+
+    command = _railway_iac_start_command()
+    seed = _seed_module()
+    web = seed.procfile_web_command().replace("$PORT", '"$PORT"')
+    assert command == (
+        "sh -c 'if [ -f scripts/seed_images.py ]; then exec python "
+        f"scripts/seed_images.py start; else exec {web}; fi'"
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("python", "uvicorn"):
+        fake = bin_dir / name
+        fake.write_text(f'#!/bin/sh\necho {name} "$@"\n')
+        fake.chmod(0o755)
+    branch = tmp_path / "branch"
+    (branch / "scripts").mkdir(parents=True)
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "PORT": "8080"}
+
+    def run() -> str:
+        result = subprocess.run(
+            ["sh", "-c", command],
+            capture_output=True,
+            check=True,
+            cwd=branch,
+            env=env,
+            text=True,
+            timeout=30,
+        )
+        return result.stdout.strip()
+
+    # A branch cut before the seeder existed starts from the Procfile line.
+    assert run().startswith("uvicorn main:app --host 0.0.0.0 --port 8080 ")
+    (branch / "scripts" / "seed_images.py").write_text("")
+    assert run() == "python scripts/seed_images.py start"
 
 
 def _run_seed_script(tmp_path, *args, env=None):
