@@ -3,17 +3,18 @@
 import json
 import logging
 import os
+import stat
 import tempfile
 import threading
 import time
 from contextlib import contextmanager, suppress
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
 from jsonschema import ValidationError
 from jsonschema import validate as js_validate
-from PIL import ExifTags, Image
 from starlette import status
 
 from app import config
@@ -81,9 +82,13 @@ sidecar_mutation_lock = TwoLayerLock(
 )
 
 
-def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+def _atomic_write_json(
+    path: Path, data: dict[str, Any], *, create_only: bool = False
+) -> None:
     """Write JSON atomically to reduce corruption risk across workers."""
-    candidate_path = os.path.realpath(os.fspath(path))
+    if path.is_symlink():
+        raise ValueError("Refusing to write a symlinked JSON file")
+    candidate_path = os.path.join(os.path.realpath(path.parent), path.name)
     config_path = os.path.realpath(os.fspath(config.CONFIG_PATH))
     images_root = os.path.realpath(os.fspath(config.IMAGES_DIR))
     is_config = candidate_path == config_path
@@ -103,11 +108,13 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
             tmp_file.write(text)
-        os.replace(tmp_name, safe_path)
-    except BaseException:
-        with suppress(OSError):
-            os.unlink(tmp_name)
-        raise
+        if create_only:
+            with suppress(FileExistsError):
+                os.link(tmp_name, safe_path)
+        else:
+            os.replace(tmp_name, safe_path)
+    finally:
+        Path(tmp_name).unlink(missing_ok=True)
 
 
 def _load_schema() -> dict[str, Any]:
@@ -155,15 +162,24 @@ def _sanitize_filename(filename: str | None) -> str:
 
 def _resolve_image_path(filename: str) -> Path:
     """Return a normalized image path contained beneath ``IMAGES_DIR``."""
+    return _storage_file(config.IMAGES_DIR, filename)
+
+
+def _storage_file(directory: Path, filename: str) -> Path:
     safe_name = _sanitize_filename(filename)
     if not safe_name:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Image not found"
         )
 
-    root_path = os.path.realpath(os.fspath(config.IMAGES_DIR))
-    full_path = os.path.realpath(os.path.join(root_path, safe_name))
-    if not full_path.startswith(root_path + os.sep):
+    root_path = os.path.realpath(os.fspath(directory))
+    expected = os.path.join(root_path, safe_name)
+    full_path = os.path.realpath(expected)
+    if (
+        not full_path.startswith(root_path + os.sep)
+        or full_path != expected
+        or os.path.islink(full_path)
+    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Image not found"
         )
@@ -171,50 +187,35 @@ def _resolve_image_path(filename: str) -> Path:
 
 
 def _allowed_image(filename: str) -> bool:
-    return Path(filename).suffix.lower() in config.ALLOWED_IMAGE_EXTENSIONS
+    return (
+        not filename.startswith(".")
+        and _sanitize_filename(filename) == filename
+        and Path(filename).suffix.lower() in config.ALLOWED_IMAGE_EXTENSIONS
+    )
 
 
-def _extract_exif_metadata(image_path: Path) -> dict[str, str]:
-    """Return a subset of EXIF metadata relevant to titles and descriptions."""
-    data: dict[str, str] = {}
-    try:
-        with Image.open(image_path) as img:
-            exif = img.getexif()
-            if not exif:
-                return data
-            for tag_id, value in exif.items():
-                tag = ExifTags.TAGS.get(tag_id, tag_id)
-                if tag == "ImageDescription" and value:
-                    if isinstance(value, bytes):
-                        data["description"] = value.decode(
-                            "utf-8", errors="ignore"
-                        ).strip()
-                    else:
-                        data["description"] = str(value).strip()
-                if tag == "XPTitle" and value:
-                    if isinstance(value, bytes):
-                        data["title"] = (
-                            value.decode("utf-16-le", errors="ignore")
-                            .rstrip("\x00")
-                            .strip()
-                        )
-                    else:
-                        data["title"] = str(value).strip()
-                if tag == "XPComment" and value and "description" not in data:
-                    if isinstance(value, bytes):
-                        data["description"] = (
-                            value.decode("utf-16-le", errors="ignore")
-                            .rstrip("\x00")
-                            .strip()
-                        )
-                    else:
-                        data["description"] = str(value).strip()
-    except Exception as exc:  # pragma: no cover - dependent on image format
-        logger.debug("Unable to extract EXIF from %s: %s", image_path, exc)
-    return {k: v for k, v in data.items() if v}
+def _read_sidecar(path: Path) -> dict[str, Any]:
+    """Read an existing regular JSON file, never a sidecar symlink."""
+    if path.is_symlink():
+        raise ValueError("Refusing to read a symlinked JSON file")
+
+    def opener(name: str, flags: int) -> int:
+        return os.open(
+            name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        )
+
+    with open(path, encoding="utf-8", opener=opener) as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise ValueError("Expected a regular JSON file")
+        data = json.load(file)
+    if not isinstance(data, dict):
+        raise ValueError("Expected a JSON object")  # noqa: TRY004
+    return data
 
 
-def _ensure_sidecar(image_path: Path, metadata: dict[str, Any]) -> None:
+def _ensure_sidecar(
+    image_path: Path, metadata: dict[str, Any], *, series: list[str] | None = None
+) -> None:
     """Ensure a JSON sidecar exists for the provided image with schema fields."""
     safe_image_path = _resolve_image_path(image_path.name)
     json_path = safe_image_path.with_suffix(".json")
@@ -227,6 +228,8 @@ def _ensure_sidecar(image_path: Path, metadata: dict[str, Any]) -> None:
     for key, spec in schema.get("properties", {}).items():
         if "default" in spec:
             sidecar_data[key] = spec["default"]
+    if series is not None:
+        sidecar_data["series"] = series
     # Fill from detected metadata
     sidecar_data["title"] = str(metadata.get("title") or "").strip()
     sidecar_data["description"] = str(metadata.get("description") or "").strip()
@@ -247,14 +250,17 @@ def _ensure_sidecar(image_path: Path, metadata: dict[str, Any]) -> None:
         sidecar_data["artist"] = ai_cfg["default_artist"]
     if not sidecar_data.get("copyright") and ai_cfg.get("default_copyright"):
         sidecar_data["copyright"] = ai_cfg["default_copyright"]
-    with config.sidecar_lock:
-        _atomic_write_json(json_path, sidecar_data)
+    with sidecar_mutation_lock.held():
+        if not safe_image_path.is_file():
+            raise FileNotFoundError(safe_image_path)
+        if not json_path.exists():
+            _atomic_write_json(json_path, sidecar_data, create_only=True)
 
 
 def _write_sidecar(image_path: Path, metadata: dict[str, Any]) -> None:
     safe_image_path = _resolve_image_path(image_path.name)
     json_path = safe_image_path.with_suffix(".json")
-    with config.sidecar_lock:
+    with sidecar_mutation_lock.held():
         _atomic_write_json(json_path, metadata)
 
 
@@ -263,9 +269,8 @@ def _set_status_sidecar(image_path: Path, new_status: str) -> None:
     json_path = safe_image_path.with_suffix(".json")
     with sidecar_mutation_lock.held():
         data: dict[str, Any] = {}
-        if json_path.exists():
-            with suppress(json.JSONDecodeError, OSError):
-                data = json.loads(json_path.read_text(encoding="utf-8"))
+        with suppress(FileNotFoundError):
+            data = _read_sidecar(json_path)
         data["status"] = new_status
         data.setdefault("title", "")
         data.setdefault("description", "")
@@ -276,28 +281,19 @@ def _set_status_sidecar(image_path: Path, new_status: str) -> None:
         _write_sidecar(image_path, data)
 
 
-def _load_metadata(image_path: Path) -> dict[str, Any]:
-    """Load metadata for an image, combining sidecar data and EXIF hints."""
+def _load_metadata(image_path: Path, *, strict: bool = False) -> dict[str, Any]:
+    """Read catalog fields from the sidecar, failing closed on invalid data."""
     image_path = _resolve_image_path(image_path.name)
     data: dict[str, Any] = {}
     json_path = image_path.with_suffix(".json")
-    if json_path.exists():
-        try:
-            loaded = json.loads(json_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                data.update(loaded)
-        except (json.JSONDecodeError, OSError) as exc:
-            logger.warning(
-                "Unable to load or parse sidecar JSON in %s: %s", json_path, exc
-            )
-
-    exif_data = _extract_exif_metadata(image_path)
-    if not (data.get("title") or "title" in data) and exif_data.get("title"):
-        data["title"] = exif_data["title"]
-    if not (data.get("description") or "description" in data) and exif_data.get(
-        "description"
-    ):
-        data["description"] = exif_data["description"]
+    try:
+        data = _read_sidecar(json_path)
+    except FileNotFoundError:
+        pass
+    except (ValueError, OSError) as exc:
+        if strict:
+            raise
+        logger.warning("Unable to load or parse sidecar JSON in %s: %s", json_path, exc)
 
     data.setdefault("title", "")
     data.setdefault("description", "")
@@ -365,22 +361,31 @@ def _validate_and_migrate_sidecars() -> None:
         return
     for name in files:
         image_path = config.IMAGES_DIR / name
-        if not (image_path.is_file() and _allowed_image(name)):
+        if not (
+            _allowed_image(name)
+            and image_path.is_file()
+            and not image_path.is_symlink()
+        ):
             continue
-        _ensure_sidecar(image_path, _load_metadata(image_path))
-        json_path = image_path.with_suffix(".json")
         try:
-            data = json.loads(json_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            logger.warning("Sidecar %s invalid JSON, recreating", json_path)
-            data = {}
-        data = _apply_schema_defaults(data, schema)
-        try:
-            js_validate(instance=data, schema=schema)
-        except ValidationError as exc:
-            logger.warning("Sidecar %s failed schema validation: %s", json_path, exc)
-            data = _apply_schema_defaults(data, schema)
-        _write_sidecar(image_path, data)
+            with sidecar_mutation_lock.held():
+                path = _resolve_image_path(name).with_suffix(".json")
+                try:
+                    original = _read_sidecar(path)
+                except FileNotFoundError:
+                    _ensure_sidecar(image_path, {})
+                    original = _read_sidecar(path)
+                data = deepcopy(original)
+                if "status" not in data and "reviewed" in data:
+                    data["status"] = (
+                        "approved" if _coerce_bool(data["reviewed"]) else "pending"
+                    )
+                data = _apply_schema_defaults(data, schema)
+                js_validate(instance=data, schema=schema)
+                if data != original:
+                    _write_sidecar(image_path, data)
+        except (ValueError, OSError, ValidationError, HTTPException) as exc:
+            logger.warning("Skipping invalid sidecar for %s: %s", name, exc)
 
 
 def get_artwork_files(*, status_filter: str = "approved"):
@@ -394,7 +399,11 @@ def get_artwork_files(*, status_filter: str = "approved"):
         try:
             for filename in os.listdir(config.IMAGES_DIR):
                 file_path = config.IMAGES_DIR / filename
-                if file_path.is_file() and _allowed_image(filename):
+                if (
+                    _allowed_image(filename)
+                    and not file_path.is_symlink()
+                    and file_path.is_file()
+                ):
                     meta = _load_metadata(file_path)
                     if status_filter and meta.get("status", "pending") != status_filter:
                         continue

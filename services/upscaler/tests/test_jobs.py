@@ -1,6 +1,7 @@
 import asyncio
 import io
 import time
+import weakref
 from dataclasses import replace
 from pathlib import Path
 
@@ -852,6 +853,45 @@ def test_prefit_output_limit_reports_the_provider_size(settings, storage, tmp_pa
         match=r"Provider output is 1280×960 before the prefit correction.*1 MP",
     ):
         postprocess(storage, tight, job, tmp_path / "not-decoded.png")
+
+
+@pytest.mark.parametrize("prefit", [1, 2])
+def test_provider_buffers_are_released_before_upload(
+    client, storage, settings, tmp_path, monkeypatch, prefit
+):
+    job = get_job(storage, prepare(client, upload(client, png(gradient(32, 24)))))
+    job["prefit"] = prefit
+    output = tmp_path / "prediction.png"
+    gradient(128 * prefit, 96 * prefit).save(output)
+    buffers = []
+    open_image = Image.open
+    resize = Image.Image.resize
+    upload_file = storage.upload_file
+
+    def track_open(path, *args, **kwargs):
+        img = open_image(path, *args, **kwargs)
+        if path == output:
+            buffers.append(weakref.ref(img))
+        return img
+
+    def track_resize(image, *args, **kwargs):
+        resized = resize(image, *args, **kwargs)
+        if buffers and image is buffers[0]():
+            buffers.append(weakref.ref(resized))
+        return resized
+
+    def check_before_upload(*args):
+        assert len(buffers) == prefit
+        for ref in buffers:
+            if (img := ref()) is not None:
+                with pytest.raises(ValueError, match="closed image"):
+                    img.getpixel((0, 0))
+        return upload_file(*args)
+
+    monkeypatch.setattr(Image, "open", track_open)
+    monkeypatch.setattr(Image.Image, "resize", track_resize)
+    monkeypatch.setattr(storage, "upload_file", check_before_upload)
+    assert postprocess(storage, settings, job, output)["size"] == "128x96"
 
 
 def test_output_download_rejects_unexpected_hosts_and_redirects(settings, tmp_path):

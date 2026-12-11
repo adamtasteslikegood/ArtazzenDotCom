@@ -20,7 +20,6 @@ States: staged → queued → running → postprocessing → done | error | canc
 from __future__ import annotations
 
 import asyncio
-import io
 import json
 import logging
 import mimetypes
@@ -34,10 +33,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageOps
-
-from upscaler import analysis
+from upscaler import image_work
 from upscaler.config import DEFAULT_MODEL, Settings
+from upscaler.image_runner import run_image_phase
 from upscaler.intake import get_import
 from upscaler.replicate import (
     TERMINAL,
@@ -61,18 +59,10 @@ KINDS = {
 SCALES = (4, 2)
 ACTIVE = frozenset({"queued", "running", "postprocessing"})
 FINAL = frozenset({"done", "error", "cancelled"})
-# Sent as-is; anything else is converted to PNG first. PNG only, because
-# xinntao/realesrgan writes its output in the input's format and a JPEG
-# master would be recompressed.
-_PASSTHROUGH = {"PNG": "image/png"}
 _LOG_LOCK = threading.Lock()
 # Every job-record write re-reads under this lock, so a write made from a
 # stale copy can never undo a final state (one process; see README).
 _JOB_LOCK = threading.Lock()
-# Pillow's decompression ceiling is process-global. Serialize temporary
-# changes while an output is opened, and restore the previous value promptly.
-_PILLOW_LOCK = threading.Lock()
-_EXIF_ORIENTATION = 0x0112
 
 
 class JobError(ValueError):
@@ -252,28 +242,6 @@ def estimate(storage: Storage, settings: Settings, input_mp: float) -> dict[str,
 # --- prepare -----------------------------------------------------------------
 
 
-def _png(img: Image.Image) -> bytes:
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return buf.getvalue()
-
-
-def _icc_fits(icc: bytes, mode: str) -> bool:
-    """Whether an ICC profile describes the colour space of image ``mode``."""
-    space = icc[16:20]  # the profile header's data colour space signature
-    if mode in ("RGB", "RGBA"):
-        return space == b"RGB "
-    if mode == "L":
-        return space == b"GRAY"
-    return False
-
-
-def _jpeg(img: Image.Image) -> bytes:
-    buf = io.BytesIO()
-    img.convert("RGB").save(buf, format="JPEG", quality=88)
-    return buf.getvalue()
-
-
 def prepare(
     storage: Storage, settings: Settings, import_id: str, kind: str, scale: int
 ) -> dict[str, Any]:
@@ -298,129 +266,55 @@ def prepare(
     staging = f"staging/{job_id}"
     source_name = f"{staging}/source{ext}"
 
-    warnings: list[str] = []
-    blockers: list[str] = []
-    tile_info = None
-    input_name = ""
-    base: tuple[int, int] = (0, 0)
-    input_size: tuple[int, int] = (0, 0)
-
-    def too_big(size: tuple[int, int]) -> bool:
-        # Checked from arithmetic before any pad, grid or PNG is built, so a
-        # large import is refused without holding a second copy in memory.
-        mp = size[0] * size[1] / 1_000_000
-        if mp <= settings.replicate_max_input_mp:
-            return False
-        blockers.append(
-            f"Replicate input would be {size[0]}×{size[1]} ({mp:.2f} MP), above "
-            f"the {settings.replicate_max_input_mp:g} MP limit set for "
-            f"{settings.replicate_model}. Resize the image to fewer pixels and "
-            "import it again."
-        )
-        return True
-
     try:
-        # Inside the try: a write the bucket took but the client saw fail
-        # would otherwise stay under staging/ with no job to remove it.
         storage.put_bytes(
             source_name, data, mimetypes.guess_type(source_name)[0] or "image/png"
         )
-        with Image.open(io.BytesIO(data)) as img:
-            img.load()
-            fmt = img.format or ""
-            dpi = img.info.get("dpi", (0, 0))[0]
-            profile = img.info.get("icc_profile") or b""
-            icc = bool(profile)
-            icc_rgb = _icc_fits(profile, "RGB")
-            if icc and not icc_rgb:
-                warnings.append(
-                    "The source's ICC profile is not an RGB profile. Its pixels "
-                    "are converted to RGB without colour management, and the "
-                    "profile is left off the master."
-                )
-            # The model may honour EXIF orientation and return a rotated
-            # result whose size no longer matches; send upright pixels.
-            rotated = img.getexif().get(_EXIF_ORIENTATION, 1) not in (0, 1)
-            src = ImageOps.exif_transpose(img) if rotated else img
-            width, height = src.size
-            seams = analysis.seam_report(src)
-
-            if mode == "tile":
-                try:
-                    tile = analysis.extract_tile(src, seams)
-                except analysis.AnalysisError as exc:
-                    blockers.append(str(exc))
-                    tile = None
-                if tile is not None:
-                    tile_info = {
-                        "box": list(tile.box),
-                        "seam_ratio": tile.seam_ratio,
-                        "good": tile.good,
-                    }
-                    if not tile.good:
-                        warnings.append(
-                            f"The best tile's seam ratio is {tile.seam_ratio}; "
-                            "check the proof before confirming."
-                        )
-                    base = tile.tile.size
-                    input_size = (base[0] * 3, base[1] * 3)
-                    storage.put_bytes(
-                        f"{staging}/tile.png", _png(tile.tile), "image/png"
-                    )
-                    storage.put_bytes(
-                        f"{staging}/proof.jpg",
-                        _jpeg(analysis.proof(tile.tile, 3)),
-                        "image/jpeg",
-                    )
-                    if not too_big(input_size):
-                        grid = analysis.repeat_grid(tile.tile, 3)
-                        input_name = f"{staging}/input.png"
-                        storage.put_bytes(input_name, _png(grid), "image/png")
-            elif mode == "wrap":
-                if seams.verdict != "seamless":
-                    warnings.append(
-                        f"The edges do not look seamless (verdict: {seams.verdict}); "
-                        "“Seamless pattern” keeps a seam that is already there."
-                    )
-                base = (width, height)
-                pad = 2 * analysis.WRAP_PAD
-                input_size = (width + pad, height + pad)
-                if not too_big(input_size):
-                    padded = analysis.wrap_pad(src)
-                    input_name = f"{staging}/input.png"
-                    storage.put_bytes(input_name, _png(padded), "image/png")
-            else:
-                base = (width, height)
-                input_size = (width, height)
-                if too_big(input_size):
-                    pass
-                elif (
-                    not rotated
-                    and fmt in _PASSTHROUGH
-                    and src.mode in ("RGB", "RGBA", "L")
-                ):
-                    input_name = source_name
-                else:
-                    input_name = f"{staging}/input.png"
-                    rgb = src.convert("RGBA" if "A" in src.getbands() else "RGB")
-                    storage.put_bytes(input_name, _png(rgb), "image/png")
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "source").write_bytes(data)
+            del data
+            info = run_image_phase(
+                "prepare",
+                directory,
+                settings.isolate_image_jobs,
+                mode=mode,
+                model=settings.replicate_model,
+                limit=settings.replicate_max_input_mp,
+            )
+            for name, mime in (
+                ("tile.png", "image/png"),
+                ("proof.jpg", "image/jpeg"),
+                ("input.png", "image/png"),
+            ):
+                path = directory / name
+                if path.exists():
+                    storage.upload_file(f"{staging}/{name}", str(path), mime)
+    except image_work.ImageWorkError as exc:
+        delete_prefix(storage, f"{staging}/")
+        raise JobError(str(exc)) from exc
     except Exception:
         delete_prefix(storage, f"{staging}/")
         raise
 
-    input_mp = input_size[0] * input_size[1] / 1_000_000
+    input_name = info.pop("input_name")
+    if input_name:
+        input_name = (
+            source_name if input_name == "source" else f"{staging}/{input_name}"
+        )
+    input_mp = info["input"]["width"] * info["input"]["height"] / 1_000_000
     # xinntao/realesrgan doubles an input under 300 px tall before it
     # upscales. Low-resolution art is the main use, so accept it: the output
     # comes back twice the target and is scaled down to it with Lanczos.
     prefit = (
         2
         if settings.replicate_model == DEFAULT_MODEL
-        and 0 < input_size[1] < XINNTAO_MIN_HEIGHT
+        and 0 < info["input"]["height"] < XINNTAO_MIN_HEIGHT
         else 1
     )
     if not settings.replicate_api_token:
-        blockers.append("REPLICATE_API_TOKEN is not set on this service.")
-    target = (base[0] * scale, base[1] * scale)
+        info["blockers"].append("REPLICATE_API_TOKEN is not set on this service.")
+    target = [n * scale for n in info["base"]]
 
     job = {
         "id": job_id,
@@ -434,31 +328,7 @@ def prepare(
         "state": "staged",
         "created_at": now_iso(),
         "staging": {"source": source_name, "input": input_name},
-        "source": {
-            "width": width,
-            "height": height,
-            "megapixels": round(width * height / 1_000_000, 2),
-            "format": fmt,
-            "dpi_tag": round(float(dpi)) if dpi else 0,
-            "icc": icc,
-            "icc_rgb": icc_rgb,
-            "exif_rotated": rotated,
-        },
-        "seams": {
-            "lr_ratio": seams.lr_ratio,
-            "tb_ratio": seams.tb_ratio,
-            "verdict": seams.verdict,
-            "period_h": seams.periods_h[0][0] if seams.periods_h else None,
-            "period_v": seams.periods_v[0][0] if seams.periods_v else None,
-            "analysed_at_scale": round(seams.scale, 3),
-        },
-        "tile": tile_info,
-        "base": list(base),
-        "input": {
-            "width": input_size[0],
-            "height": input_size[1],
-            "megapixels": round(input_mp, 2),
-        },
+        **info,
         "target": {
             "width": target[0],
             "height": target[1],
@@ -469,8 +339,6 @@ def prepare(
             ],
         },
         "estimate": estimate(storage, settings, input_mp * prefit**2),
-        "warnings": warnings,
-        "blockers": blockers,
         "results": {},
         "logs": "",
         "error": "",
@@ -501,7 +369,11 @@ def _state(storage: Storage, job_id: str) -> str:
 
 
 def postprocess(
-    storage: Storage, settings: Settings, job: dict[str, Any], output: Path
+    storage: Storage,
+    settings: Settings,
+    job: dict[str, Any],
+    output: Path,
+    cancelled: threading.Event | None = None,
 ) -> dict[str, str]:
     """Crop, tag DPI, copy ICC, upload results. Runs in a worker thread.
 
@@ -509,53 +381,35 @@ def postprocess(
     the job before and after uploading and leaves no results for a job that
     was cancelled meanwhile.
     """
-    source = storage.get_bytes(job["staging"]["source"]) or b""
-    with Image.open(io.BytesIO(source)) as src:
-        icc = src.info.get("icc_profile")
-    scale = job["scale"]
-    results: dict[str, str] = {}
-    expected = (job["input"]["width"] * scale, job["input"]["height"] * scale)
-    prefit = job.get("prefit", 1)
-    returned = (expected[0] * prefit, expected[1] * prefit)
-    output_limit = int(settings.max_output_megapixels * 1_000_000)
-    if returned[0] * returned[1] > output_limit:
-        raise ReplicateError(
-            f"Provider output is {returned[0]}×{returned[1]} before the "
-            "prefit correction, above the "
-            f"{settings.max_output_megapixels:g} MP output limit"
-        )
-    # Compare the provider-controlled header before decoding pixels. This
-    # avoids loading an unexpectedly huge response merely to reject its size.
-    with _PILLOW_LOCK:
-        previous_limit = Image.MAX_IMAGE_PIXELS
-        Image.MAX_IMAGE_PIXELS = output_limit
-        try:
-            with Image.open(output) as out:
-                if out.size != returned:
-                    raise ReplicateError(
-                        f"Output is {out.size[0]}×{out.size[1]}, expected "
-                        f"{returned[0]}×{returned[1]}"
-                    )
-                out.load()
-                full = out.resize(expected, Image.LANCZOS) if prefit > 1 else out
-                box = analysis.crop_box(job["mode"], tuple(job["base"]), scale)
-                master = full.crop(box) if box else full.copy()
-        finally:
-            Image.MAX_IMAGE_PIXELS = previous_limit
-    if master.mode not in ("RGB", "RGBA", "L"):
-        master = master.convert("RGB")
-    # A CMYK or grey profile on RGB pixels would make colour-managed tools
-    # misread the master, so copy the source's profile only when it fits.
-    # Always passed: Pillow would otherwise write whatever profile the
-    # provider's output carried.
-    save_kwargs: dict[str, Any] = {
-        "format": "PNG",
-        "dpi": (settings.print_dpi, settings.print_dpi),
-        "icc_profile": icc if icc and _icc_fits(icc, master.mode) else None,
-    }
+
+    def check_cancel() -> None:
+        if cancelled is not None and cancelled.is_set():
+            raise JobFinished("Job ended during post-processing")
+
+    if cancelled is not None and _state(storage, job["id"]) in FINAL:
+        raise JobFinished("Job ended during post-processing")
     with tempfile.TemporaryDirectory() as tmp:
-        master_path = Path(tmp) / "master.png"
-        master.save(master_path, **save_kwargs)
+        directory = Path(tmp)
+        storage.download_file(job["staging"]["source"], str(directory / "source"))
+        try:
+            results = run_image_phase(
+                "postprocess",
+                directory,
+                settings.isolate_image_jobs,
+                check_cancel,
+                output=str(output.resolve()),
+                job={
+                    key: job[key]
+                    for key in ("scale", "prefit", "input", "mode", "base")
+                    if key in job
+                },
+                limit=settings.max_output_megapixels,
+                dpi=settings.print_dpi,
+            )
+        except image_work.ImageWorkError as exc:
+            raise ReplicateError(str(exc)) from exc
+        master_path = directory / "master.png"
+        check_cancel()
         if _state(storage, job["id"]) in FINAL:
             raise JobFinished("Job ended during post-processing")
         name = f"results/{job['id']}/master.png"
@@ -564,10 +418,9 @@ def postprocess(
         if job["mode"] in ("wrap", "tile"):
             proof_name = f"results/{job['id']}/proof.jpg"
             storage.put_bytes(
-                proof_name, _jpeg(analysis.proof(master, 2)), "image/jpeg"
+                proof_name, (directory / "proof.jpg").read_bytes(), "image/jpeg"
             )
             results["proof"] = proof_name
-        results["size"] = f"{master.size[0]}x{master.size[1]}"
     state = _state(storage, job["id"])
     if state in FINAL:
         # Only a cancel removes results; never touch what a done job lists.
@@ -591,6 +444,7 @@ class JobRunner:
         self.replicate = replicate
         self._gate: asyncio.Semaphore | None = None
         self._tasks: dict[str, asyncio.Task] = {}
+        self._postprocess_cancels: dict[str, threading.Event] = {}
 
     def _semaphore(self) -> asyncio.Semaphore:
         if self._gate is None:
@@ -712,6 +566,8 @@ class JobRunner:
         if task and state != "postprocessing" and job.get("prediction") != {}:
             task.cancel()
         if task and state == "postprocessing" and not task.done():
+            if event := self._postprocess_cancels.get(job["id"]):
+                event.set()
             return job
         return await self._io(retry_cleanup, self.storage, job)
 
@@ -777,6 +633,8 @@ class JobRunner:
         except Exception as exc:
             logger.exception("Job %s failed", job_id)
             job = await self._fresh(job_id)
+            if job and job["state"] == "cancelled" and job.get("cleanup_pending"):
+                await self._io(retry_cleanup, self.storage, job)
             if job and job["state"] not in FINAL:
                 pending = job.get("cancel_pending")
                 if pending:
@@ -957,12 +815,18 @@ class JobRunner:
 
         job = await self._io(set_state, self.storage, job, "postprocessing")
         max_bytes = int(self.settings.max_output_megapixels * 1_000_000 * 4 + 1_000_000)
-        with tempfile.TemporaryDirectory() as tmp:
-            out_path = Path(tmp) / "output"
-            await self.replicate.download(output_url(current), out_path, max_bytes)
-            results = await self._io(
-                postprocess, self.storage, self.settings, job, out_path
-            )
+        cancelled = threading.Event()
+        self._postprocess_cancels[job["id"]] = cancelled
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                out_path = Path(tmp) / "output"
+                await self.replicate.download(output_url(current), out_path, max_bytes)
+                results = await self._io(
+                    postprocess, self.storage, self.settings, job, out_path, cancelled
+                )
+        finally:
+            cancelled.set()
+            self._postprocess_cancels.pop(job["id"], None)
         metrics = current.get("metrics") or {}
         try:
             job = await self._io(

@@ -127,6 +127,7 @@ logs/<YYYY-MM-DD>.jsonl       one line per job event
 | `UPSCALER_MAX_OUTPUT_MEGAPIXELS`                                     | Largest output post-processing decodes (default 400).                                                                  |
 | `REPLICATE_TIMEOUT_SECONDS`, `UPSCALER_POLL_SECONDS`                 | Give up after (default 1800 s); poll interval (default 3 s).                                                           |
 | `UPSCALER_PRINT_DPI`                                                 | DPI tag on masters (default 300).                                                                                      |
+| `UPSCALER_ISOLATE_IMAGE_JOBS`                                        | Set to `1` to use a fresh image process per prepare or post-process phase (default off).                               |
 
 The numeric limits, the estimate rate, the timeout, the poll interval and the
 DPI must be greater than zero (the price may be zero). The service refuses to
@@ -167,3 +168,27 @@ for Replicate. The fake Replicate reads the presigned input from the mocked
 bucket and resizes it, so crops and sizes are checked, but the real model's
 input names (`image`, `scale`, `face_enhance`, taken from PR #130), its
 limits and its output format are not.
+
+### Stage the isolated image worker without provider charges
+
+1. From `services/upscaler`, install `requirements-dev.txt` and run
+   `python -m pytest tests/test_image_workers.py -q`. These tests compare the
+   staged files, masters (including ICC and DPI) and proofs from both modes,
+   then kill workers and cancel a running local render. Storage and the provider
+   are fakes; no credentials or outbound provider calls are needed.
+2. On a **staging upscaler only**, use a separate bucket or staging prefix,
+   one web worker and one replica. Leave `REPLICATE_API_TOKEN` unset.
+   Set `UPSCALER_ISOLATE_IMAGE_JOBS=1` and redeploy. Import a representative
+   image, prepare it as a print and a seamless pattern, inspect the analysis
+   and cancel each staged job. Confirmation should be blocked without a token.
+3. Compare service memory before, during, and after repeated prepares against
+   the same inputs with the variable unset. The worker exits between phases;
+   a lower retained footprint is the goal, not a guaranteed lower peak.
+   Include child memory in peak measurements. Allow temporary disk space
+   for the source, generated images and downloaded prediction.
+
+Isolation serializes local image workers (including prepares) and times out a
+running worker after 30 minutes. The web process owns bucket writes, job state
+and provider calls. This is memory-lifetime isolation, not a security sandbox.
+To roll back, unset the variable and redeploy; job records and result keys do
+not change. No migration or new Railway service is needed.

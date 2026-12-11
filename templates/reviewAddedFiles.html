@@ -85,6 +85,7 @@
                         <button type="button" id="regen-selected" class="button">Re-run AI for selected</button>
                         <button type="button" id="accept-all" class="button">Accept All</button>
                         <button type="button" id="refresh-pending" class="button secondary">Refresh</button>
+                        <button type="button" id="discover-files" class="button secondary">Discover files</button>
                     </div>
                 </div>
                 <div id="pending-list" class="admin-grid" aria-live="polite">
@@ -786,10 +787,19 @@
         catch (err) { console.error(err); showFeedback(err.message, 'error'); }
     });
 
-    window.setInterval(async () => {
-        try { await fetchAll(false); }
-        catch (err) { console.error(err); }
-    }, 15000);
+    const discover = document.getElementById('discover-files');
+    discover?.addEventListener('click', async () => {
+        discover.disabled = true;
+        try {
+            const response = await fetch(`${ROOT}/admin/reconcile`, { method: 'POST' });
+            if (!response.ok) throw new Error('Unable to start file discovery.');
+            showFeedback('Discovery scheduled. Refresh to see newly found files.', 'success');
+        } catch (err) {
+            showFeedback(err.message, 'error');
+        } finally {
+            discover.disabled = false;
+        }
+    });
 
     loadConfig();
 
