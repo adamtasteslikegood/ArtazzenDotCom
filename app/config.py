@@ -3,9 +3,10 @@
 import json
 import logging
 import os
+import sys
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 from urllib.parse import urlsplit
 
 from fastapi.templating import Jinja2Templates
@@ -177,7 +178,39 @@ IMPORT_ROOT.mkdir(parents=True, exist_ok=True)
 TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
 (STATIC_DIR / "css").mkdir(parents=True, exist_ok=True)  # For optional CSS
 
-logging.basicConfig(level=logging.INFO)
+
+class _BelowWarning(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.levelno < logging.WARNING
+
+
+def split_stream_handlers(
+    stdout: TextIO, stderr: TextIO, formatter: logging.Formatter | None = None
+) -> list[logging.Handler]:
+    """Handlers that write records below WARNING to stdout, the rest to stderr.
+
+    Railway marks every stderr line as an error, so INFO logged to stderr
+    (the logging default) shows up as errors in its log view.
+    """
+    out = logging.StreamHandler(stdout)
+    out.addFilter(_BelowWarning())
+    err = logging.StreamHandler(stderr)
+    err.setLevel(logging.WARNING)
+    for handler in (out, err):
+        handler.setFormatter(formatter or logging.Formatter(logging.BASIC_FORMAT))
+    return [out, err]
+
+
+logging.basicConfig(
+    level=logging.INFO, handlers=split_stream_handlers(sys.stdout, sys.stderr)
+)
+# Uvicorn configures its "uvicorn" logger (server lifecycle messages, all on
+# stderr) before it imports the app; split it the same way, keeping its format.
+_uvicorn_logger = logging.getLogger("uvicorn")
+if _uvicorn_logger.handlers:
+    _uvicorn_logger.handlers = split_stream_handlers(
+        sys.stdout, sys.stderr, _uvicorn_logger.handlers[0].formatter
+    )
 logger = logging.getLogger(__name__)
 
 templates = Jinja2Templates(directory=TEMPLATES_DIR)

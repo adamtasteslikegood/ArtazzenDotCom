@@ -5991,3 +5991,22 @@ def test_connect_timeout_stays_retryable(monkeypatch, tmp_path):
         (gallery_app.ai_metadata._file_signature(image_path), 0, 0.0),
     )
     assert gallery_app.ai_metadata._auto_retry_due(image_path, metadata)
+
+
+def test_split_stream_handlers_send_info_to_stdout_and_warnings_to_stderr():
+    import logging
+
+    out, err = io.StringIO(), io.StringIO()
+    logger = logging.getLogger("test.split_streams")
+    logger.propagate = False
+    logger.setLevel(logging.DEBUG)
+    logger.handlers = config.split_stream_handlers(out, err)
+
+    logger.info("seen")
+    logger.warning("careful")
+    logger.error("broken")
+
+    assert out.getvalue() == "INFO:test.split_streams:seen\n"
+    assert err.getvalue() == (
+        "WARNING:test.split_streams:careful\nERROR:test.split_streams:broken\n"
+    )
