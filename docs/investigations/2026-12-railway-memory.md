@@ -42,6 +42,26 @@ What happened at that time, from the HTTP and runtime logs:
 
 This is an inference. Railway's documentation does not say whether `railway.memory.usage` includes file cache.
 
+## 0.5.0: the enlarged viewer versus the sitemap originals
+
+Release 0.5.0 added two things that read large image files on request. One is the in-page enlarged viewer: a click opens the image full-window from the 1600 or 2560 px WebP (`srcset`), and "Full size" then loads the original. The other is `<image:image>` sitemap entries pointing at each original. HTTP logs from 2026-12-06 21:50 to 2026-12-13 14:30 UTC (Railway keeps seven days) separate their effects:
+
+| Requests                                              | Count  | Bytes sent    | Who                                                                                                          |
+| ----------------------------------------------------- | ------ | ------------- | ------------------------------------------------------------------------------------------------------------ |
+| 2560 px WebP (`*.2560.webp`), used only by the viewer | 1      | 447 KB        | iPad Safari, 2026-12-08 13:51; the same device fetched that image's original 24 s later (one viewer session) |
+| Originals, full sitemap crawls                        | 2 × 54 | ~97.7 MB each | `meta-webindexer/1.1`, 2026-12-07 18:08 and 2026-12-12 18:31 UTC                                             |
+| Originals, other crawlers                             | 10     | ~22 MB        | `meta-webindexer` (unversioned URLs, likely `og:image`), `Claude-SearchBot/1.0`                              |
+| Originals, browser user agents (could be "Full size") | 3      | ~3.9 MB       | iPad Safari 2026-12-08, Chrome 130 2026-12-09 (unversioned URL), Chrome 115 2026-12-12                       |
+| Originals, `curl`                                     | 2      | ~2.2 MB       | 2026-12-07 04:13, likely a manual check                                                                      |
+
+Under 0.5.0, the 2026-12-07 crawl moved memory (3 h maxima) from ~370 MB to ~457 MB. It stayed there about 15 hours, then fell back to ~362 MB. That is the same signature as 2026-12-12 under 0.6.0.
+
+Findings:
+
+- **The viewer barely ran and cannot explain the memory.** The viewer runs in the visitor's browser. The server only sees the files it requests: in a week, one confirmed viewer session (one 2560 px copy, then its original) and at most two more originals.
+- **The sitemap change is 0.5.0's link to memory.** It turned every crawl that follows sitemap images into a full download of all originals. PR #303 points those entries at the 1600 px WebP.
+- **Still unexplained:** 0.5.0's baseline (~362 MB) was ~85 MB above 0.4.0's (~280 MB) from its first hours, before the first crawl. The watcher loop barely changed between 0.4.0 and 0.5.0, and both builds ran derivatives in-process. Candidates are the deploy-time backfill of 2560 px copies (decoding every large original once: a Python heap high-water mark the allocator keeps, plus page cache of every original read), and 0.5.0's larger `config`, `ai_metadata` and admin code. Telling them apart needs the RSS vs file-cache split below. Repeating it for v0.4.0, v0.5.0 and v0.6.0 against the same image set would attribute the difference.
+
 ## Pending evidence
 
 On the production container (`railway ssh`), capture:
