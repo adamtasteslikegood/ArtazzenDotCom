@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- Sitemap `<image:image>` entries point at each artwork's 1600 px WebP instead of the full-size original (the original is listed only until the WebP is built). An artwork entry's `<lastmod>` also counts the listed image file, so it advances when the entry switches to the WebP. Crawlers that follow sitemap images no longer download every original.
+- Sitemap `<image:image>` entries point at each artwork's 1600 px WebP instead of the full-size original (the original is listed only until the WebP is built). An artwork entry's `<lastmod>` also counts when the listed image file last changed, so it advances whenever the listed image URL does. Crawlers that follow sitemap images no longer download every original.
 
 ### Fixed
 

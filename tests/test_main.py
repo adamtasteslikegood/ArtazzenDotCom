@@ -305,6 +305,7 @@ def test_sitemap_image_is_display_derivative_once_built(
 def test_sitemap_lastmod_advances_when_the_listed_image_changes(
     client: TestClient, tmp_path, monkeypatch
 ):
+    import shutil
     from datetime import UTC, datetime
 
     from PIL import Image
@@ -320,13 +321,9 @@ def test_sitemap_lastmod_advances_when_the_listed_image_changes(
         "image": "http://www.google.com/schemas/sitemap-image/1.1",
     }
 
-    def backdate(seconds_ago):
-        stamp = time.time() - seconds_ago
-        for path in (source, source.with_suffix(".json")):
-            os.utime(path, (stamp, stamp))
-
-    def modified(path):
-        return datetime.fromtimestamp(path.stat().st_mtime, UTC)
+    def changed(path):
+        stat = path.stat()
+        return datetime.fromtimestamp(max(stat.st_mtime, stat.st_ctime), UTC)
 
     def entry():
         document = ElementTree.fromstring(client.get("/sitemap.xml").content)
@@ -341,31 +338,43 @@ def test_sitemap_lastmod_advances_when_the_listed_image_changes(
             datetime.fromisoformat(lastmod),
         )
 
-    # Missing: the original is listed, dated by the original and its sidecar.
-    backdate(7200)
+    def later():
+        # File times can be as coarse as a kernel tick; keep the steps apart.
+        time.sleep(0.05)
+
+    # Missing: the original is listed and dates the entry.
     missing_loc, missing_lastmod = entry()
     assert missing_loc == f"{site}{media.public_url('big.jpg')}"
-    assert missing_lastmod == modified(source)
+    assert missing_lastmod == changed(source)
 
     # Built: the entry switches to the WebP and its date moves with it.
+    later()
     media.ensure_derivatives(source)
     built_loc, built_lastmod = entry()
     assert built_loc.endswith(".webp") and "/.derived/" in built_loc
-    assert built_lastmod == modified(display) > missing_lastmod
+    assert built_lastmod == changed(display) > missing_lastmod
 
-    # Source replaced: the WebP is stale, so the new original is listed and
-    # the stale file no longer dates the entry.
-    Image.new("RGB", (1800, 900), (10, 200, 90)).save(source)
-    backdate(3600)
+    # Source replaced the way a path import does it: `copy2` keeps the
+    # incoming file's modified time, here older than every file in place.
+    # The WebP is stale, so the new original is listed, and the entry's date
+    # still advances because it follows the change time like the URL does.
+    later()
+    incoming, stage = tmp_path / "incoming.jpg", tmp_path / "stage.jpg"
+    Image.new("RGB", (1800, 900), (10, 200, 90)).save(incoming)
+    os.utime(incoming, (time.time() - 86400,) * 2)
+    shutil.copy2(incoming, stage)
+    os.replace(stage, source)
+    assert source.stat().st_mtime == incoming.stat().st_mtime
     stale_loc, stale_lastmod = entry()
     assert stale_loc == f"{site}{media.public_url('big.jpg')}" != missing_loc
-    assert stale_lastmod == modified(source) > missing_lastmod
+    assert stale_lastmod == changed(source) > built_lastmod
 
     # Rebuilt: a new WebP URL, and the date advances again.
+    later()
     media.ensure_derivatives(source)
     rebuilt_loc, rebuilt_lastmod = entry()
     assert rebuilt_loc.endswith(".webp") and rebuilt_loc != built_loc
-    assert rebuilt_lastmod == modified(display) > stale_lastmod
+    assert rebuilt_lastmod == changed(display) > stale_lastmod
 
 
 def test_canonical_tag_on_public_pages(client: TestClient):
