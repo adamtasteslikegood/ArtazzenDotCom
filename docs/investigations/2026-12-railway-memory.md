@@ -21,7 +21,7 @@ The production service has held roughly half a GiB of memory. Release 0.6.0 (dep
 
 Findings:
 
-1. **CPU fell about sixfold** with 0.6.0 (0.011 → 0.0018 cores). This is the removed polling.
+1. **CPU fell about sixfold** with 0.6.0 (0.011 → 0.0018 cores). This is consistent with the removed polling, and that is the likely cause: 0.5.0 scanned the image directory every five seconds whether or not anyone visited. It is not proven. The comparison is between releases, not a controlled run: the daily means are not normalized for traffic, 0.6.0 removed the embedded EXIF/IPTC/XMP reads in the same release, and each release's days include different one-time work (deploy-time derivative builds, crawls of the originals). Comparing CPU in hours with no requests under each release, or running both builds against the same image set with no traffic, would isolate the polling.
 2. **The "half a GiB" belongs to 0.5.0.** 0.5.0 ran about 85 MB above 0.4.0. 0.6.0 recovered that and idled about 90 MB below 0.4.0 until the event below. What 0.5.0 added that raised memory is still unexplained. That release shipped the 2560 px enlarged-view derivatives, the upscaler link and the AI model catalog.
 3. **Correction: there was no 691 MB peak.** That figure (and 0.5.0's 725 MB first bucket) came from summing two containers. During each deploy the old and new deployments overlap for a few minutes (2026-12-11 21:40–21:45: 0.5.0 at ~358 MB plus 0.6.0 starting). Per deployment, 0.6.0 peaked at ~310 MB in its first five minutes, during the one-time WebP regeneration, and was under 260 MB within an hour.
 
@@ -64,7 +64,7 @@ Findings:
 
 ## Measurement on the production container
 
-Taken 2026-12-13 about 16:05 UTC over `railway ssh` (the image has no `ps`; a short Python script read `/proc/*/status` and the cgroup v2 files). Railway's metric read ~354 MB at the same time, matching `memory.current` within the ten-minute window, so **`railway.memory.usage` is the cgroup's `memory.current`**: process memory plus page cache plus kernel memory.
+Taken 2026-12-13 about 16:05 UTC over `railway ssh` (the image has no `ps`; a short Python script read `/proc/*/status` and the cgroup v2 files). Railway's metric read ~354 MB in the same ten-minute window. That is about 12 MB (4%) above the 341.6 MB `memory.current` sample taken inside the container, and about 160 MB above uvicorn's RSS, so **`railway.memory.usage` tracks the cgroup's `memory.current`**: process memory plus page cache plus kernel memory. The two readings were not taken at the same instant, which leaves the 12 MB unexplained.
 
 | Component                          | MB    | Notes                                                                     |
 | ---------------------------------- | ----- | ------------------------------------------------------------------------- |
