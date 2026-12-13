@@ -286,6 +286,22 @@ def test_sitemap_lists_one_image_per_approved_artwork(
     assert "tucked.jpg" not in response.text
 
 
+def test_sitemap_image_is_display_derivative_once_built(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(image_root, "big.jpg", status="approved")
+    gallery_app.media.ensure_derivatives(image_root / "big.jpg")
+
+    response = client.get("/sitemap.xml")
+    display = gallery_app.media.derivative_url(
+        "big.jpg", gallery_app.config.DISPLAY_WIDTH
+    )
+    assert "/.derived/" in display and display.endswith(".webp")
+    assert f"<image:loc>https://artazzen.com{display}</image:loc>" in response.text
+    assert gallery_app.media.public_url("big.jpg") not in response.text
+
+
 def test_canonical_tag_on_public_pages(client: TestClient):
     response = client.get("/")
     assert response.status_code == 200

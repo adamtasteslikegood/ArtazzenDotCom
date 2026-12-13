@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Sitemap `<image:image>` entries point at each artwork's 1600 px WebP instead of the full-size original (the original is listed only until the WebP is built). Crawlers that follow sitemap images no longer download every original.
+
 ## [0.6.0] - 2026-12-11
 
 ### Changed

@@ -94,7 +94,9 @@ def sitemap_xml():
             add_url(
                 f"/artwork/{quote(name, safe='')}",
                 _artwork_paths(name),
-                image_url=item.get("url"),
+                # The 1600 px WebP, not the original: crawlers that follow
+                # sitemap images fetch every one (the original until built).
+                image_url=item.get("display_url"),
             )
 
     xml = ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
