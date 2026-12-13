@@ -1,6 +1,6 @@
 # Investigation: production memory on Railway (December 2026)
 
-Status: **open** — evidence gathered from Railway metrics and logs; RSS vs. page-cache split not yet measured on the container.
+Status: **page-cache explanation confirmed on the container (2026-12-13 ~16:05 UTC)**. Open: why 0.5.0's baseline sat ~85 MB above 0.4.0's.
 
 ## Question
 
@@ -23,7 +23,7 @@ Findings:
 
 1. **CPU fell about sixfold** with 0.6.0 (0.011 → 0.0018 cores). This is the removed polling.
 2. **The "half a GiB" belongs to 0.5.0.** 0.5.0 ran about 85 MB above 0.4.0. 0.6.0 recovered that and idled about 90 MB below 0.4.0 until the event below. What 0.5.0 added that raised memory is still unexplained. That release shipped the 2560 px enlarged-view derivatives, the upscaler link and the AI model catalog.
-3. **The first-hour maximum of 691 MB** under 0.6.0 is the one-time WebP regeneration announced in the 0.6.0 changelog rollout notes. Memory was back under 240 MB within three hours.
+3. **Correction: there was no 691 MB peak.** That figure (and 0.5.0's 725 MB first bucket) came from summing two containers. During each deploy the old and new deployments overlap for a few minutes (2026-12-11 21:40–21:45: 0.5.0 at ~358 MB plus 0.6.0 starting). Per deployment, 0.6.0 peaked at ~310 MB in its first five minutes, during the one-time WebP regeneration, and was under 260 MB within an hour.
 
 ## The step from ~192 MB to ~289 MB on 2026-12-12
 
@@ -40,7 +40,7 @@ What happened at that time, from the HTTP and runtime logs:
 - Later hours with heavy traffic (1,109 requests at 2026-12-13 02:00 UTC, 1,083 at 06:00 UTC) moved memory by 0 MB and +3.6 MB. A repeat read of cached files adds nothing.
 - Under 0.4.0, a step from ~280 to ~373 MB held for about 30 hours and then decayed back to ~283 MB. Reclaimable cache behaves this way; a leak does not.
 
-This is an inference. Railway's documentation does not say whether `railway.memory.usage` includes file cache.
+The container measurement below confirms it.
 
 ## 0.5.0: the enlarged viewer versus the sitemap originals
 
@@ -60,19 +60,30 @@ Findings:
 
 - **The viewer barely ran and cannot explain the memory.** The viewer runs in the visitor's browser. The server only sees the files it requests: in a week, one confirmed viewer session (one 2560 px copy, then its original) and at most two more originals.
 - **The sitemap change is 0.5.0's link to memory.** It turned every crawl that follows sitemap images into a full download of all originals. PR #303 points those entries at the 1600 px WebP.
-- **Still unexplained:** 0.5.0's baseline (~362 MB) was ~85 MB above 0.4.0's (~280 MB) from its first hours, before the first crawl. The watcher loop barely changed between 0.4.0 and 0.5.0, and both builds ran derivatives in-process. Candidates are the deploy-time backfill of 2560 px copies (decoding every large original once: a Python heap high-water mark the allocator keeps, plus page cache of every original read), and 0.5.0's larger `config`, `ai_metadata` and admin code. Telling them apart needs the RSS vs file-cache split below. Repeating it for v0.4.0, v0.5.0 and v0.6.0 against the same image set would attribute the difference.
+- **Still unexplained:** 0.5.0's baseline (~362 MB) was ~85 MB above 0.4.0's (~280 MB) from its first hours, before the first crawl. The watcher loop barely changed between 0.4.0 and 0.5.0, and both builds ran derivatives in-process. Candidates are the deploy-time backfill of 2560 px copies (decoding every large original once: a Python heap high-water mark the allocator keeps, plus page cache of every original read), and 0.5.0's larger `config`, `ai_metadata` and admin code. Repeating the container measurement for v0.4.0, v0.5.0 and v0.6.0 against the same image set would attribute the difference.
 
-## Pending evidence
+## Measurement on the production container
 
-On the production container (`railway ssh`), capture:
+Taken 2026-12-13 about 16:05 UTC over `railway ssh` (the image has no `ps`; a short Python script read `/proc/*/status` and the cgroup v2 files). Railway's metric read ~354 MB at the same time, matching `memory.current` within the ten-minute window, so **`railway.memory.usage` is the cgroup's `memory.current`**: process memory plus page cache plus kernel memory.
 
-```sh
-grep -E 'VmRSS|VmHWM' /proc/1/status          # the app's resident memory (PID 1 may be the shell; use the uvicorn PID)
-grep -E '^(anon|file|active_file|inactive_file) ' /sys/fs/cgroup/memory.stat
-cat /sys/fs/cgroup/memory.current
-```
+| Component                          | MB    | Notes                                                                     |
+| ---------------------------------- | ----- | ------------------------------------------------------------------------- |
+| `memory.current` (whole container) | 341.6 | Includes the ssh session itself                                           |
+| `anon` (process memory)            | 189.3 | uvicorn (PID 1): RSS 194.4 MB, high-water 259.9 MB since the 0.6.0 deploy |
+| `file` (page cache)                | 110.5 | 97.3 MB `inactive_file`, 13.2 MB `active_file`                            |
+| `kernel` (mostly `slab`)           | 41.6  | `slab` 40.2 MB                                                            |
+| `memory.max` (limit)               | 7,629 | ~7.45 GiB; nothing forces the kernel to drop cache                        |
+| `memory.peak`                      | 459.6 | Container peak since start, including cache                               |
+| ssh session processes              | ~30   | ssh agent 8.8, bash 3.5, the script's Python 15.9, `tee` 1.2 (RSS)        |
 
-If `file` accounts for most of the gap between `memory.current` and uvicorn's `VmRSS`, the inference above holds.
+Findings:
+
+- **The app itself holds about 190 MB** and has never exceeded 260 MB since 0.6.0 started. That is the number to track for the app.
+- **About 97 MB is inactive page cache**, the same size as the 97.7 MB of originals each crawl downloads. Inactive cache is reclaimable: the kernel drops it as soon as anything needs the memory. With a 7.45 GiB limit nothing does, so it stays and shows in Railway's graph.
+- **About 40 MB is kernel slab** (inode and directory caches and similar), which also counts toward `memory.current`.
+- Railway's metric fell from ~293 MB to ~219 MB between 13:40 and 15:50 UTC with no deploy, before the ssh session. That is consistent with cache being dropped; it was not measured directly.
+
+Whether Railway bills on `memory.current` (cache included) or on process memory is not stated in its docs. The `railway.memory.byte_seconds` metric is described as "memory usage integrated over time, as billed", which suggests the former.
 
 ## Related observations
 
