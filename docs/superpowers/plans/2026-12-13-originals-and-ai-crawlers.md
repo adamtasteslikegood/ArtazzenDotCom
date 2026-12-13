@@ -7,7 +7,7 @@
 
 **Why now:** On 2026-12-12 a crawler read the sitemap and downloaded every original (about 98 MB). Production memory rose by the same amount and stayed there, most likely as page cache. PR #303 moved the sitemap to the 1600 px WebP. Originals are still public at `/images/<name>` and linked from every artwork page.
 
-**Relation to the zen-stack roadmap:** the [on-upload pipeline and agentic gateway plan](https://claude.ai/artifact/CnKsD5GRem2wP43nRRzsBN) puts "stop serving full-resolution originals" in phase 4, behind the x402 licence endpoint. This plan pulls that one row forward on its own. Nothing in phase 4 depends on originals staying public, and selling the original later needs them private anyway. It also finishes the remaining half of issue #261 (the `Content-Signal` response header) and the phase 4 row "AI Crawl Control rules in Cloudflare".
+**Relation to the zen-stack roadmap:** the [on-upload pipeline and agentic gateway plan](https://claude.ai/artifact/CnKsD5GRem2wP43nRRzsBN) puts "stop serving full-resolution originals" in phase 4, behind the x402 licence endpoint. This plan pulls that one row forward on its own. Nothing in phase 4 depends on originals staying public, and selling the original later needs them private anyway. It also covers issue #261 (the app's `robots.txt` line and `Content-Signal` response header) and the phase 4 row "AI Crawl Control rules in Cloudflare".
 
 ---
 
@@ -17,12 +17,12 @@
 
 | #   | Where                                                                                         | What a visitor or crawler gets                                          |
 | --- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| 1   | `og:image`, `twitter:image`, JSON-LD `image` (`app/routes_public.py:217`, `media.public_url`) | The original. Chosen on purpose: some link-preview crawlers reject WebP |
+| 1   | `og:image`, `twitter:image`, JSON-LD `image` (`app/routes_public.py:225`, `media.public_url`) | The original. Chosen on purpose: some link-preview crawlers reject WebP |
 | 2   | Artwork image link `href` (`templates/artwork_detail.html:25`)                                | The original, opened in a new tab                                       |
 | 3   | Zoom dialog `data-full` and its "full size" script (`artwork_detail.html:79`, `:113–150`)     | The original, fetched when the visitor asks for full size               |
 | 4   | `media.add_urls` and `media.derivative_url` fallbacks                                         | The original wherever a WebP has not been built yet                     |
 | 5   | `/images/v<token>/<name>` and `/images/<name>` (`media.PublicImageFiles`)                     | Any approved original, to anyone who knows or guesses the name          |
-| 6   | Sitemap `<image:image>`                                                                       | Fixed in PR #303 (1600 px WebP; original only until that is built)      |
+| 6   | Sitemap `<image:image>`                                                                       | PR #303 prefers the 1600 px WebP but still falls back to the original   |
 
 Admin pages use `/admin/image/{name}` behind Basic Auth (`media.admin_url`). The one admin fallback to a public URL is `reviewAddedFiles.html:415` (`item.thumb_url || item.url`).
 
@@ -54,49 +54,72 @@ Your calls, with my suggestion in brackets.
 
 1. **What replaces "full size" for visitors.** (The 2560 px WebP where it exists, else the 1600 px copy. The zoom link and the dialog's full-size step point there.)
 2. **Social preview image.** WebP previews work on Facebook, X, Slack and Discord, but LinkedIn's preview guidance lists only JPG, PNG and GIF. (Add a 1200 px JPEG derivative used only for `og:image`, `twitter:image` and JSON-LD.)
-3. **Cutover switch.** (An environment variable, `PUBLIC_ORIGINALS`, default on until the backfill check passes, then off. Remove it one release later.)
-4. **What a page shows when a derivative is missing after cutover.** (A neutral placeholder, and queue the image for intake. Never the original.)
-5. **Content-Signal values.** Cloudflare currently sends `search=yes, ai-train=no, use=reference` with no `ai-input`. The roadmap suggested search yes, AI answers yes, training no. (Keep Cloudflare's line and add `ai-input=yes`. Send the same values as a response header from the app, issue #261.)
+3. **Cutover switch.** (Private by default from the first release. Only the literal `PUBLIC_ORIGINALS=true` enables approved originals temporarily during backfill. Remove the compatibility code one release after cutover.)
+4. **Missing derivative.** (Show a neutral static placeholder on pages, never queue work on reads. Omit missing images from the sitemap. Repair through intake, not visitors.)
+5. **Content-Signal values.** (Set `CONTENT_SIGNAL=search=yes, ai-train=no, use=reference, ai-input=yes` to add AI answers to Cloudflare's current policy. Match the managed policy in B2.)
 6. **Enforcement in Cloudflare.** (Training: block, not just disallow. Agents and AI assistants: allow. AI search: allow. Leave AI Labyrinth off until block-mode logs show crawlers ignoring the rules.)
 7. **`meta-webindexer` and other link-preview crawlers.** (Allow. After cutover they get resized copies only.)
 8. **The one rate-limiting rule.** It now runs "Leaked credential check". The site has no password form except admin Basic Auth. (Keep it. After cutover, `/images` serves small files and needs no rate limit.)
 9. **Cloudflare image transformations instead of in-app WebP.** They would replace `ensure_derivatives`, but the resizer needs to fetch the original from the origin, which conflicts with decision 3 unless the origin serves originals only to Cloudflare. (Out of scope here. Revisit with the SQLite/journal work in `docs/backend-refactor-roadmap.md`.)
+10. **Animated artwork.** (Use the first rendered frame for all public previews, including zoom and social cards. Motion stays admin-only. Get artist approval for the stills before cutover.)
 
 ---
 
 ## Tasks
 
-Each part is one pull request to `dev` and leaves the site releasable. Part B waits for Part A to reach production.
+Part A is an implementation PR to `dev`. Prepare C2 monitoring before cutover; Part B waits for Part A to reach production.
 
 ### Part A — the app serves no public originals
 
-**Files:** `app/config.py`, `app/media.py`, `app/routes_public.py`, `app/seo.py`, `templates/artwork_detail.html`, `templates/reviewAddedFiles.html`, `tests/test_main.py`, `CHANGELOG.md`, `CLAUDE.md` (then regenerate `AGENTS.md`)
+**Prerequisite:** PR #303 merged into `dev` at `702926b`. Require its `sitemap_xml` → `media.display_asset` path in the release (port it if absent). It still returns the original on a miss; A4 must remove that fallback.
 
-- [ ] **A1. Social-card JPEG.** Add a 1200 px JPEG to `ensure_derivatives` (never upscaled) and a `social_url` from `media.add_urls`. Use it for `og:image`, `twitter:image` and JSON-LD `image`. Tests: the artwork page's three image fields end in `.jpg` under `/.derived/`.
-- [ ] **A2. Backfill check.** Add `python manage_sidecars.py derivatives --check` (or an admin JSON endpoint) that lists approved images missing any derivative they should have. Run it in production and backfill through `POST /admin/reconcile` until it reports none. This is the gate for A5.
-- [ ] **A3. Largest copy for "full size".** Add `media.largest_url(filename)` (2560 if built, else 1600). Point the image link `href` and the dialog's `data-full` at it. Keep the dialog script; only its source changes.
-- [ ] **A4. No original fallbacks on public pages.** `add_urls` and `derivative_url` return the placeholder (decision 4) instead of the original when `PUBLIC_ORIGINALS` is off, and the miss is queued for intake. The admin review card uses `admin_url` instead of `item.url`.
-- [ ] **A5. Close `/images` to originals.** With `PUBLIC_ORIGINALS` off, `PublicImageFiles` answers 404 with `no-store` for anything outside `.derived/`, as it already does for pending images. Purge the originals' cache tags once at cutover.
-- [ ] **A6. `Content-Signal` header.** Send the decision 5 values on HTML responses (middleware in `app/security.py`). Closes #261.
-- [ ] **A7. Docs.** Update the CLAUDE.md "Image delivery" and "SEO metadata" paragraphs and the route table, and add a changelog entry with the rollout order.
+**Files:** `app/config.py`, `app/media.py`, `app/routes_public.py`, `app/security.py`, `app/seo.py`, `manage_sidecars.py`, `templates/artwork_detail.html`, `templates/reviewAddedFiles.html`, `tests/test_main.py`, `.env.example`, `CHANGELOG.md`, `CLAUDE.md` (then regenerate `AGENTS.md`).
 
-Verification: `pytest`, then on staging with `PUBLIC_ORIGINALS=false`: no artwork page HTML contains an original's URL (`curl` every sitemap page and grep), `/images/<original>` is 404, link previews render (Facebook Sharing Debugger, a LinkedIn post preview, an X card).
+- [ ] **A1. Build and serve the social JPEG.** Add `<filename>.1200.jpg` under `.derived/` (maximum width 1200 px, never upscale). In `artwork_detail`, replace the direct `media.public_url` call with the `social_url` from `media.add_urls` for `og:image`, `twitter:image` and JSON-LD `image`. Keep zoom separate (A3).
+  - Apply EXIF orientation, convert color to sRGB, composite alpha (including palette transparency) onto Parchment (`#F9F7F2`) and save RGB with only a compatible sRGB profile. Preserve transparency in WebP. Build before shrinking to thumbnail size; write atomically under the derivative lock.
+  - Key manifest entries by nominal width **and format** (e.g. `1200.jpg`), retaining actual width, file signature and the manifest's source signature. Rebuild old records on intake. Include JPEG in freshness checks, the early return, forced rebuilds and cleanup on failure, replacement or deletion.
+  - Extend `_source_filename` and `PublicImageFiles._allowed` to accept only the existing WebP sizes and this exact JPEG suffix under `.derived/`. Require an approved source and fresh matching entry. Use `_derived_url` with the JPEG's version token, the source's cache tag and existing derivative cache rules.
+  - Test oriented RGB, RGBA PNG, transparent WebP and palette transparency. Decode outputs with Pillow; assert JPEG/RGB, dimensions and expected background/blended pixels with lossy tolerance. All three metadata URLs must match and GET as `200 image/jpeg` with immutable caching and the correct tag. Test stale token → 308 to fresh URL; stale files, wrong format/width pairs and hidden or pending sources → 404/no-store.
+- [ ] **A2. Inventory and backfill.** Add a read-only `python manage_sidecars.py derivatives --check`. Inventory approved animations separately. In `_ensure_derivatives`, implement decision 10 instead of rejecting animated GIF and WebP; leave MPO handling intact. Replace `test_animated_gif_gets_no_derivative` with tests for both formats: check first-frame pixels in still WebP and JPEG, public GETs with originals off, and denied original URLs.
+  - Require fresh 480 and 1600 WebPs, 2560 WebP if oriented width exceeds 1600, and the social JPEG for every approved source. Report repairable missing/stale assets separately from unsupported or undecodable sources. Exit nonzero for either. Run authenticated `POST /admin/reconcile`, wait for intake, then recheck. Replace or explicitly withdraw unsupported works with the artist's approval; retries alone won't fix them. **No cutover until both counts are zero and stills are approved.**
+- [ ] **A3. Largest copy for "full size".** Add `media.largest_url(filename)` (fresh 2560 WebP, else 1600, else placeholder). Point the artwork link and dialog's `data-full` at it, not the social card.
+- [ ] **A4. Read-only public URLs.** Remove original URLs from `add_urls` (including `url`), `derivative_url` and public metadata even during backfill. On a miss return the placeholder for pages and emit only a rate-limited warning or bounded counter. Use `admin_url` for the admin review fallback. No enqueueing, generation or writes from request helpers.
+  - On a missing/stale display WebP, have `display_asset` return no image URL or image timestamp. Keep the artwork page entry in `/sitemap.xml` but omit `<image:image>`; retain derivative-based `lastmod` when available. Update #303's fallback tests.
+  - Repeat anonymous gallery, detail and sitemap GETs with a derivative removed. Assert no intake calls, queue changes or sidecar/derivative writes, no original links, and the expected placeholder/omission. Verify authenticated reconcile restores the asset and links. Repairs belong to startup, committed admin mutations or explicit reconcile.
+- [ ] **A5. Deny originals at the mount.** Before token redirects or file serving, reject non-derivative paths in `PublicImageFiles` unless compatibility is explicitly enabled. Test unset, empty, invalid and `false` → 404 with `Cache-Control: no-store` for bare, current and stale versioned original URLs (GET and HEAD). Only `true` permits approved originals; pending and hidden remain denied. Verify authenticated admin access still works.
+- [ ] **A6. Configurable content signals (#261).** Read `CONTENT_SIGNAL` once in `app/config.py`. When nonblank, put the trimmed value under `User-agent: *` as `Content-Signal:` in the app's `robots.txt` and send that same header value via `app/security.py` on public HTML, artwork Markdown (`.md`) and all `/images/` responses. Exclude `/admin` and its subtree. Unset, empty or whitespace-only means omit both the app line and header.
+  - Test a custom value and the omission cases at the origin: robots, home, approved detail, artwork Markdown, JPEG/WebP, image 304/404 and admin. There is no artwork Markdown route yet: exercise middleware with a test-only artwork `.md` route and require an integration check when it ships. Don't count a 404 as Markdown coverage.
+- [ ] **A7. Docs.** Document both settings, update the CLAUDE.md image delivery, SEO and route sections, regenerate AGENTS.md and record the rollout order in the changelog.
 
-Rollout: deploy with `PUBLIC_ORIGINALS=true`, run A2 until clean, set it to `false`, purge, watch for a week.
+#### Verification and cutover
+
+1. Run `pytest`. Rehearse on staging with originals disabled. Crawl the public pages and check HTML, structured data and zoom targets for original URLs. Check social previews on Facebook, LinkedIn and X. After A2, parse `/sitemap.xml` against the approved inventory: require exactly one versioned 1600 WebP per approved artwork and GET every `<image:loc>` without redirects. Fail on omissions, originals, placeholders or anything other than a fresh `200 image/webp`.
+2. In production explicitly set `PUBLIC_ORIGINALS=true` **only** for the compatibility deployment. Complete A2, pause artwork changes, repeat the inventory and sitemap checks and start C2 monitoring in observation mode. Capture known bare and versioned original URLs, including cached examples.
+3. **Prevent refills before purging.** Temporarily block original paths at Cloudflare before cache lookup; verify the block on both URL forms and continued derivative access. Drain in-flight requests before purging. Add a strict operator command (`python manage_sidecars.py purge-originals`), not the best-effort `purge_public` helper. Batch every approved filename's `cache_tag` through Cloudflare; if historical tags cannot be covered, require operator approval for a zone-wide purge. Record tag counts and per-batch results without secrets. Test missing credentials, timeouts, HTTP errors and API `success: false`: exit nonzero and **hold the switch** on any failure or incomplete coverage.
+4. Only after confirmed purge, set `PUBLIC_ORIGINALS=false` and verify 404/no-store directly on every origin replica. Arm the C2 alert, lift the temporary block and repeat through Cloudflare on the captured URLs without cache busters. Require **404/no-store, no redirects or original bytes** and repeat the derivative/sitemap checks before declaring success or resuming changes. A blocked request alone doesn't prove eviction.
+5. **Rollback:** if verification fails, reinstate the edge block, keep originals private, repair or roll back to a private-capable build and repeat purge and probes. A flag flip cannot undo a purge or revoke browser copies. Watch C2 for a week. One release later delete the compatibility branch and variable; test that even a leftover `true` cannot reopen originals.
 
 ### Part B — Cloudflare enforces the policy (dashboard or API, no code)
 
 - [ ] **B1. AI Crawl Control.** Apply decision 6: `ai_bots_protection=block` (training), `ai_search` and `ai_user` allowed, `ai_agents` unchanged. Record the before and after values in this file.
-- [ ] **B2. Content signals.** Apply decision 5 so the managed `robots.txt` line and the app's header agree.
+- [ ] **B2. Content signals.** Compare the managed `robots.txt` block with the configured origin line and headers. Match decision 5; if the managed block cannot express it, resolve the policy difference before rollout rather than publishing conflicting directives.
 - [ ] **B3. One custom rule for stragglers.** If logs after A5 still show non-verified bots requesting `/images/` paths outside `.derived/`, block that pattern (`not cf.client.bot and starts_with(http.request.uri.path, "/images/") and not http.request.uri.path contains "/.derived/"`). Skip it if the 404s are rare.
 - [ ] **B4. Check caching.** Confirm `cf-cache-status: HIT` on versioned `/.derived/` URLs. JPEG and WebP are cached by default, and the app already sends `immutable`, so no Cache Rule should be needed. Add one only if this check fails.
 
-Verification: `curl -A GPTBot https://artazzen.com/` is blocked, `curl -A Googlebot` is not (verified-bot rules aside), and AI Crawl Control's dashboard shows the expected allowed and blocked counts after a few days.
+Verification: use `curl -A GPTBot https://artazzen.com/` only to probe the Free-plan user-agent block. A spoofed Googlebot is not a verified crawler. Use Search Console live inspection to check fetchability and Cloudflare logs to confirm a genuine verified Googlebot fetch (200). Record timestamps, paths, verification status, rule/action and response for that allow and a blocked AI crawler. Distinguish B1 from Bot Fight Mode challenges; don't exempt clients by user agent.
 
 ### Part C — measure
 
 - [ ] **C1.** One week after A5: compare memory, CPU and egress with the baselines in `docs/investigations/2026-12-railway-memory.md`, and close that investigation.
-- [ ] **C2.** Count requests to `/images/` outside `.derived/` (should be about zero) and crawler requests by user agent (RailQL `http` source).
+- [ ] **C2. Before A5 cutover**, save and validate these RailQL panels for production. Track total legacy requests, counts and bytes by status (including 206, redirects, 404 and errors), and crawler traffic by user agent. Compare with Cloudflare edge status, bytes, cache hits and block counts: origin logs cannot see edge hits or blocks. Report missing edge coverage as unknown, not zero.
+
+```text
+http{service=ArtazzenDotCom path=/images/* -path=*/.derived/*} rollup count by http_status
+http{service=ArtazzenDotCom path=/images/* -path=*/.derived/*} rollup sum(tx_bytes) by http_status
+http{service=ArtazzenDotCom path=/images/* -path=*/.derived/* http_status>=200 http_status<300} rollup count
+```
+
+**Invariant after cutover: zero successful original responses and zero original-image bytes served.** Alert on any 2xx at origin or edge; investigate redirects and 304s separately. Old links generating 404s or blocks are expected. Their response bodies are not original-image bytes. Test the panels and alert with staged 200/206, 404 and blocked requests.
 
 ---
 
@@ -112,7 +135,7 @@ Verification: `curl -A GPTBot https://artazzen.com/` is blocked, `curl -A Google
 
 ## Risks
 
-- A derivative that failed to build becomes a placeholder on a public page after cutover. A2's gate and A4's queueing cover this; the admin review page shows the miss.
+- A derivative that failed to build becomes a placeholder on a public page after cutover. A2 catches existing gaps; A4 reports new misses for authenticated repair.
 - Old links to originals (shared on social media, indexed by image search) start returning 404. Image search re-indexes from the sitemap's WebP entries; social posts keep their cached preview image.
 - The Free plan detects AI crawlers by user agent only, so a crawler that lies about its user agent is not caught by B1. Hiding originals (Part A) is what limits what such a crawler can take.
 - Bot Fight Mode is already on and can challenge good automated clients. Nothing here changes it, but it should be in mind when reading B1's logs.
