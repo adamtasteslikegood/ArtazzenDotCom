@@ -46,13 +46,13 @@ The container measurement below confirms it.
 
 Release 0.5.0 added two things that read large image files on request. One is the in-page enlarged viewer: a click opens the image full-window from the 1600 or 2560 px WebP (`srcset`), and "Full size" then loads the original. The other is `<image:image>` sitemap entries pointing at each original. HTTP logs from 2026-12-06 21:50 to 2026-12-13 14:30 UTC (Railway keeps seven days) separate their effects:
 
-| Requests                                              | Count  | Bytes sent    | Who                                                                                                          |
-| ----------------------------------------------------- | ------ | ------------- | ------------------------------------------------------------------------------------------------------------ |
-| 2560 px WebP (`*.2560.webp`), used only by the viewer | 1      | 447 KB        | iPad Safari, 2026-12-08 13:51; the same device fetched that image's original 24 s later (one viewer session) |
-| Originals, full sitemap crawls                        | 2 × 54 | ~97.7 MB each | `meta-webindexer/1.1`, 2026-12-07 18:08 and 2026-12-12 18:31 UTC                                             |
-| Originals, other crawlers                             | 10     | ~22 MB        | `meta-webindexer` (unversioned URLs, likely `og:image`), `Claude-SearchBot/1.0`                              |
-| Originals, browser user agents (could be "Full size") | 3      | ~3.9 MB       | iPad Safari 2026-12-08, Chrome 130 2026-12-09 (unversioned URL), Chrome 115 2026-12-12                       |
-| Originals, `curl`                                     | 2      | ~2.2 MB       | 2026-12-07 04:13, likely a manual check                                                                      |
+| Requests                                              | Count  | Bytes sent    | Who                                                                                              |
+| ----------------------------------------------------- | ------ | ------------- | ------------------------------------------------------------------------------------------------ |
+| 2560 px WebP (`*.2560.webp`), used only by the viewer | 1      | 447 KB        | A browser, on 2026-12-08; that image's original was requested shortly after (one viewer session) |
+| Originals, full sitemap crawls                        | 2 × 54 | ~97.7 MB each | `meta-webindexer/1.1`, 2026-12-07 18:08 and 2026-12-12 18:31 UTC                                 |
+| Originals, other crawlers                             | 10     | ~22 MB        | `meta-webindexer` (unversioned URLs, likely `og:image`), `Claude-SearchBot/1.0`                  |
+| Originals, browser user agents (could be "Full size") | 3      | ~3.9 MB       | One each on 2026-12-08, 2026-12-09 (an unversioned URL) and 2026-12-12                           |
+| Originals, `curl`                                     | 2      | ~2.2 MB       | 2026-12-07, likely a manual check                                                                |
 
 Under 0.5.0, the 2026-12-07 crawl moved memory (3 h maxima) from ~370 MB to ~457 MB. It stayed there about 15 hours, then fell back to ~362 MB. That is the same signature as 2026-12-12 under 0.6.0.
 
