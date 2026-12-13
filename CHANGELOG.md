@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Sitemap `<image:image>` entries point at each artwork's 1600 px WebP instead of the full-size original (the original is listed only until the WebP is built). An artwork entry's `<lastmod>` also counts when the listed image file last changed, so it advances whenever the listed image URL does. Crawlers that follow sitemap images no longer download every original.
+
+### Fixed
+
+- Log records below WARNING go to stdout and warnings and errors to stderr, for the app and for uvicorn's server messages. Railway marks every stderr line as an error, so routine INFO lines no longer show up as errors there.
+
 ## [0.6.0] - 2026-12-11
 
 ### Changed
