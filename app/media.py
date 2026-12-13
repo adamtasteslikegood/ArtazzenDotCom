@@ -169,6 +169,14 @@ def derivative_url(filename: str, width: int) -> str:
     return public_url(filename)
 
 
+def display_asset(filename: str) -> tuple[str, Path]:
+    """URL and file of the display image: the WebP, or the original until built."""
+    source = sidecars._resolve_image_path(filename)
+    if asset := _available(source, config.DISPLAY_WIDTH):
+        return _derived_url(asset[0]), asset[0]
+    return public_url(filename), source
+
+
 def derivative_srcset(filename: str) -> str:
     """`srcset` of the display and large derivatives that exist ('' if none).
 

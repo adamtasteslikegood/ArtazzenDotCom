@@ -88,15 +88,18 @@ def sitemap_xml():
                 member_paths.extend(_artwork_paths(name))
         add_url(f"/collections/{quote(slug, safe='')}", member_paths)
 
-    for item in media.list_artworks(status_filter="approved"):
+    for item in sidecars.get_artwork_files(status_filter="approved"):
         name = item.get("name", "")
         if isinstance(name, str) and name:
+            # The 1600 px WebP, not the original: crawlers that follow
+            # sitemap images fetch every one (the original until built).
+            # Its file dates the entry too, so <lastmod> moves when the
+            # listed image does.
+            image_url, image_path = media.display_asset(name)
             add_url(
                 f"/artwork/{quote(name, safe='')}",
-                _artwork_paths(name),
-                # The 1600 px WebP, not the original: crawlers that follow
-                # sitemap images fetch every one (the original until built).
-                image_url=item.get("display_url"),
+                [*_artwork_paths(name), image_path],
+                image_url=image_url,
             )
 
     xml = ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)

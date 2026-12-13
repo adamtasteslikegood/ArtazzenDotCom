@@ -302,6 +302,72 @@ def test_sitemap_image_is_display_derivative_once_built(
     assert gallery_app.media.public_url("big.jpg") not in response.text
 
 
+def test_sitemap_lastmod_advances_when_the_listed_image_changes(
+    client: TestClient, tmp_path, monkeypatch
+):
+    from datetime import UTC, datetime
+
+    from PIL import Image
+
+    media = gallery_app.media
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(image_root, "big.jpg", status="approved")
+    source = image_root / "big.jpg"
+    display = media.derivative_path("big.jpg", gallery_app.config.DISPLAY_WIDTH)
+    site = "https://artazzen.com"
+    namespace = {
+        "sm": "http://www.sitemaps.org/schemas/sitemap/0.9",
+        "image": "http://www.google.com/schemas/sitemap-image/1.1",
+    }
+
+    def backdate(seconds_ago):
+        stamp = time.time() - seconds_ago
+        for path in (source, source.with_suffix(".json")):
+            os.utime(path, (stamp, stamp))
+
+    def modified(path):
+        return datetime.fromtimestamp(path.stat().st_mtime, UTC)
+
+    def entry():
+        document = ElementTree.fromstring(client.get("/sitemap.xml").content)
+        node = next(
+            node
+            for node in document.findall("sm:url", namespace)
+            if node.findtext("sm:loc", namespaces=namespace).endswith("/big.jpg")
+        )
+        lastmod = node.findtext("sm:lastmod", namespaces=namespace)
+        return (
+            node.findtext("image:image/image:loc", namespaces=namespace),
+            datetime.fromisoformat(lastmod),
+        )
+
+    # Missing: the original is listed, dated by the original and its sidecar.
+    backdate(7200)
+    missing_loc, missing_lastmod = entry()
+    assert missing_loc == f"{site}{media.public_url('big.jpg')}"
+    assert missing_lastmod == modified(source)
+
+    # Built: the entry switches to the WebP and its date moves with it.
+    media.ensure_derivatives(source)
+    built_loc, built_lastmod = entry()
+    assert built_loc.endswith(".webp") and "/.derived/" in built_loc
+    assert built_lastmod == modified(display) > missing_lastmod
+
+    # Source replaced: the WebP is stale, so the new original is listed and
+    # the stale file no longer dates the entry.
+    Image.new("RGB", (1800, 900), (10, 200, 90)).save(source)
+    backdate(3600)
+    stale_loc, stale_lastmod = entry()
+    assert stale_loc == f"{site}{media.public_url('big.jpg')}" != missing_loc
+    assert stale_lastmod == modified(source) > missing_lastmod
+
+    # Rebuilt: a new WebP URL, and the date advances again.
+    media.ensure_derivatives(source)
+    rebuilt_loc, rebuilt_lastmod = entry()
+    assert rebuilt_loc.endswith(".webp") and rebuilt_loc != built_loc
+    assert rebuilt_lastmod == modified(display) > stale_lastmod
+
+
 def test_canonical_tag_on_public_pages(client: TestClient):
     response = client.get("/")
     assert response.status_code == 200
