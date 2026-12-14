@@ -4339,6 +4339,33 @@ def test_legacy_manifest_preserves_webps_while_backfilling_social(
     assert not media.ensure_derivatives(source)
 
 
+def test_failed_social_backfill_preserves_legacy_webps(client, tmp_path, monkeypatch):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(root, "old.jpg", size=(2000, 1000))
+    source = root / "old.jpg"
+    media.ensure_derivatives(source)
+    urls = [media.derivative_url(source.name, w) for w in (480, 1600, 2560)]
+    record = root / ".derived" / ".old.jpg.json"
+    build = json.loads(record.read_text())
+    build["widths"] = {
+        key.removesuffix(".webp"): entry
+        for key, entry in build["widths"].items()
+        if key.endswith(".webp")
+    }
+    record.write_text(json.dumps(build))
+    media.derivative_path(source.name, 1200).unlink()
+
+    def fail_social(*_args, **_kwargs):
+        raise OSError("social write failed")
+
+    monkeypatch.setattr(media, "_save_social", fail_social)
+    assert media.ensure_derivatives(source)
+    assert record.is_file()
+    assert [media.derivative_url(source.name, w) for w in (480, 1600, 2560)] == urls
+    assert all(client.get(url).status_code == 200 for url in urls)
+    assert not media.derivative_path(source.name, 1200).exists()
+
+
 def test_social_jpeg_delivery_and_cleanup(client, tmp_path, monkeypatch):
     root = _make_curation_root(tmp_path, monkeypatch)
     _add_real_image(root, "a.jpg", size=(2000, 1600), orientation=6)

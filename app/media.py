@@ -513,6 +513,7 @@ def _ensure_derivatives(image_path: Path, force: bool) -> bool:
     if required <= fresh:
         return False
     decoding = True
+    written: list[Path] = []
     try:
         thumb.parent.mkdir(exist_ok=True)
         with Image.open(image_path) as opened:
@@ -547,13 +548,26 @@ def _ensure_derivatives(image_path: Path, force: bool) -> bool:
                     _save_social(image, target)
                 else:
                     _save_webp(image, target)
+                written.append(target)
                 built[key] = [image.width, _signature(target)]
         sidecars._atomic_write_json(
             _derived_path(f".{filename}.json"), {"source": signature, "widths": built}
         )
     except Exception as exc:
         logger.warning("No derivatives for %s: %s", filename, exc)
-        _remove_derivatives(filename)
+        # Keep assets that were already fresh before this attempt. In
+        # particular, a failed social-JPEG backfill must not remove working
+        # legacy WebPs. Newly written files have not been published in the
+        # build record yet, so discard only those partial results.
+        for target in written:
+            try:
+                target.unlink(missing_ok=True)
+            except OSError as cleanup_exc:
+                logger.warning(
+                    "Could not remove failed derivative of %s: %s",
+                    filename,
+                    cleanup_exc,
+                )
         if decoding and (
             isinstance(exc, (ValueError, Image.DecompressionBombError))
             or isinstance(exc, OSError)
