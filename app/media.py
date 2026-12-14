@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -32,6 +33,14 @@ _DERIVATIVE_SUFFIXES = {
 CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
 CACHE_UNVERSIONED = "public, max-age=3600"
 NO_STORE = {"Cache-Control": "no-store"}
+# Every public page and the sitemap share this tag, so one purge drops them all.
+PAGES_TAG = "pages"
+# Longest the edge keeps a page. A purge follows every catalog change, so this
+# only bounds how long a page stays stale after a purge that failed.
+PAGE_EDGE_SECONDS = 7 * 86400
+PAGE_EDGE_SECONDS_NO_PURGE = 300
+# Cloudflare's Free plan allows 5 tag purges a minute, across the account.
+PAGES_PURGE_INTERVAL = 15.0
 
 _TOKEN_RE = re.compile(r"^v[0-9a-f]{10}$")
 # Sources whose derivatives failed to build, keyed by path with the file
@@ -68,6 +77,19 @@ def cache_tag(filename: str) -> str:
     """Cloudflare cache tag shared by an image and its derivatives."""
     digest = hashlib.sha1(filename.encode(), usedforsecurity=False).hexdigest()
     return f"img-{digest[:16]}"
+
+
+def page_headers() -> dict[str, str]:
+    """Cache headers for a public page: browsers revalidate, the edge keeps it.
+
+    Pages have no per-visitor content. Cloudflare caches HTML only where a
+    Cache Rule makes it eligible; these headers then set how long.
+    """
+    edge = PAGE_EDGE_SECONDS if purge_configured() else PAGE_EDGE_SECONDS_NO_PURGE
+    return {
+        "Cache-Control": f"public, max-age=0, s-maxage={edge}",
+        "Cache-Tag": PAGES_TAG,
+    }
 
 
 def _within(root: Path, relative: str) -> Path | None:
@@ -604,23 +626,67 @@ def purge_configured() -> bool:
     return bool(config.CLOUDFLARE_API_TOKEN and config.CLOUDFLARE_ZONE_ID)
 
 
-def purge_public(filename: str) -> None:
-    """Drop an image and its derivatives from the Cloudflare edge cache.
+def _purge_tags(tags: list[str], what: str) -> None:
+    """Drop everything carrying one of `tags` from the Cloudflare edge cache.
 
-    Called after an image stops being public. Never raises: the admin action
-    that triggered it has already succeeded.
+    Never raises: the change that triggered it has already succeeded.
     """
     if not purge_configured():
-        logger.info("CDN purge skipped for %s: Cloudflare is not configured", filename)
+        logger.info("CDN purge skipped for %s: Cloudflare is not configured", what)
         return
     try:
         response = httpx.post(
             "https://api.cloudflare.com/client/v4/zones/"
             f"{config.CLOUDFLARE_ZONE_ID}/purge_cache",
             headers={"Authorization": f"Bearer {config.CLOUDFLARE_API_TOKEN}"},
-            json={"tags": [cache_tag(filename)]},
+            json={"tags": tags},
             timeout=10.0,
         )
         response.raise_for_status()
     except httpx.HTTPError as exc:
-        logger.warning("CDN purge failed for %s: %s", filename, exc)
+        logger.warning("CDN purge failed for %s: %s", what, exc)
+
+
+def purge_public(filename: str) -> None:
+    """Drop an image and its derivatives from the Cloudflare edge cache.
+
+    Called after an image stops being public.
+    """
+    _purge_tags([cache_tag(filename)], filename)
+
+
+_pages_lock = threading.Lock()
+_pages_window: threading.Timer | None = None
+_pages_dirty = False
+
+
+def purge_pages() -> None:
+    """Drop every public page from the Cloudflare edge cache, without blocking.
+
+    Call it after any change to what a public page shows, from any thread. The
+    first call purges at once on its own thread. Calls in the next
+    `PAGES_PURGE_INTERVAL` seconds share one purge at the end of that time, so
+    the last change is always purged and a busy curating session stays inside
+    Cloudflare's rate limit. A purge still waiting when the process exits is
+    dropped; startup purges again.
+    """
+    global _pages_window, _pages_dirty
+    if not purge_configured():
+        return
+    with _pages_lock:
+        if _pages_window is not None:
+            _pages_dirty = True
+            return
+        _pages_window = threading.Timer(PAGES_PURGE_INTERVAL, _pages_window_closed)
+        _pages_window.daemon = True
+        _pages_window.start()
+    threading.Thread(target=_purge_tags, args=([PAGES_TAG], "public pages")).start()
+
+
+def _pages_window_closed() -> None:
+    global _pages_window, _pages_dirty
+    with _pages_lock:
+        _pages_window = None
+        dirty, _pages_dirty = _pages_dirty, False
+    if dirty:
+        purge_pages()

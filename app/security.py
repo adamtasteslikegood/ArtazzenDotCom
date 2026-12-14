@@ -24,6 +24,9 @@ class _SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault(
             "Referrer-Policy", "strict-origin-when-cross-origin"
         )
+        if request.url.path.startswith("/admin"):
+            # Public pages are cached at the edge; nothing behind the login may be.
+            response.headers.setdefault("Cache-Control", "no-store")
         return response
 
 
