@@ -257,8 +257,9 @@ def test_sitemap_lists_one_image_per_approved_artwork(
     client: TestClient, tmp_path, monkeypatch
 ):
     image_root = _make_curation_root(tmp_path, monkeypatch)
-    _add_image(image_root, "shown.jpg", status="approved")
-    _add_image(image_root, "a&b.jpg", status="approved")
+    for name in ("shown.jpg", "a&b.jpg"):
+        _add_real_image(image_root, name, size=(200, 100))
+        media.ensure_derivatives(image_root / name)
     _add_image(image_root, "waiting.jpg", status="pending")
     _add_image(image_root, "tucked.jpg", status="hidden")
 
@@ -280,10 +281,99 @@ def test_sitemap_lists_one_image_per_approved_artwork(
     assert set(images) == {f"{site}/artwork/shown.jpg", f"{site}/artwork/a%26b.jpg"}
     for name in ("shown.jpg", "a&b.jpg"):
         page = f"{site}/artwork/{quote(name, safe='')}"
-        assert images[page] == [f"{site}{gallery_app.media.public_url(name)}"]
+        assert images[page] == [f"{site}{media.derivative_url(name, 1600)}"]
         assert "/images/v" in images[page][0]
     assert "waiting.jpg" not in response.text
     assert "tucked.jpg" not in response.text
+
+
+def test_sitemap_image_is_display_derivative_once_built(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(image_root, "big.jpg", status="approved")
+    gallery_app.media.ensure_derivatives(image_root / "big.jpg")
+
+    response = client.get("/sitemap.xml")
+    display = gallery_app.media.derivative_url(
+        "big.jpg", gallery_app.config.DISPLAY_WIDTH
+    )
+    assert "/.derived/" in display and display.endswith(".webp")
+    assert f"<image:loc>https://artazzen.com{display}</image:loc>" in response.text
+    assert gallery_app.media.public_url("big.jpg") not in response.text
+
+
+def test_sitemap_lastmod_advances_when_the_listed_image_changes(
+    client: TestClient, tmp_path, monkeypatch
+):
+    import shutil
+    from datetime import UTC, datetime
+
+    from PIL import Image
+
+    media = gallery_app.media
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(image_root, "big.jpg", status="approved")
+    source = image_root / "big.jpg"
+    display = media.derivative_path("big.jpg", gallery_app.config.DISPLAY_WIDTH)
+    namespace = {
+        "sm": "http://www.sitemaps.org/schemas/sitemap/0.9",
+        "image": "http://www.google.com/schemas/sitemap-image/1.1",
+    }
+
+    def changed(path):
+        stat = path.stat()
+        return datetime.fromtimestamp(max(stat.st_mtime, stat.st_ctime), UTC)
+
+    def entry():
+        document = ElementTree.fromstring(client.get("/sitemap.xml").content)
+        node = next(
+            node
+            for node in document.findall("sm:url", namespace)
+            if node.findtext("sm:loc", namespaces=namespace).endswith("/big.jpg")
+        )
+        lastmod = node.findtext("sm:lastmod", namespaces=namespace)
+        return (
+            node.findtext("image:image/image:loc", namespaces=namespace),
+            datetime.fromisoformat(lastmod),
+        )
+
+    def later():
+        # File times can be as coarse as a kernel tick; keep the steps apart.
+        time.sleep(0.05)
+
+    # Missing: the page is still dated by its source and sidecar.
+    missing_loc, missing_lastmod = entry()
+    assert missing_loc is None
+    assert missing_lastmod == max(changed(source), changed(source.with_suffix(".json")))
+
+    # Built: the entry switches to the WebP and its date moves with it.
+    later()
+    media.ensure_derivatives(source)
+    built_loc, built_lastmod = entry()
+    assert built_loc.endswith(".webp") and "/.derived/" in built_loc
+    assert built_lastmod == changed(display) > missing_lastmod
+
+    # Source replaced the way a path import does it: `copy2` keeps the
+    # incoming file's modified time, here older than every file in place.
+    # A stale WebP is omitted, but the page date still follows the source.
+    later()
+    incoming, stage = tmp_path / "incoming.jpg", tmp_path / "stage.jpg"
+    Image.new("RGB", (1800, 900), (10, 200, 90)).save(incoming)
+    os.utime(incoming, (time.time() - 86400,) * 2)
+    shutil.copy2(incoming, stage)
+    os.replace(stage, source)
+    assert source.stat().st_mtime == incoming.stat().st_mtime
+    stale_loc, stale_lastmod = entry()
+    assert stale_loc is None
+    assert stale_lastmod == changed(source) > built_lastmod
+
+    # Rebuilt: a new WebP URL, and the date advances again.
+    later()
+    media.ensure_derivatives(source)
+    rebuilt_loc, rebuilt_lastmod = entry()
+    assert rebuilt_loc.endswith(".webp") and rebuilt_loc != built_loc
+    assert rebuilt_lastmod == changed(display) > stale_lastmod
 
 
 def test_canonical_tag_on_public_pages(client: TestClient):
@@ -308,7 +398,7 @@ def test_artwork_seo_json_ld_is_valid_and_script_safe(
 ):
     image_root = _make_curation_root(tmp_path, monkeypatch)
     title = "Safe </script><script>alert(1)</script>"
-    _add_image(
+    _add_real_image(
         image_root,
         "seo.jpg",
         title=title,
@@ -316,11 +406,15 @@ def test_artwork_seo_json_ld_is_valid_and_script_safe(
         artist="Test Artist",
     )
 
+    media.ensure_derivatives(image_root / "seo.jpg")
     response = client.get("/artwork/seo.jpg")
     assert response.status_code == 200
     assert '<meta property="og:type" content="article">' in response.text
-    expected_image = f"https://artazzen.com{gallery_app.media.public_url('seo.jpg')}"
-    assert re.search(r"/images/v[0-9a-f]{10}/seo\.jpg$", expected_image)
+    social = media.derivative_url("seo.jpg", 1200)
+    expected_image = f"https://artazzen.com{social}"
+    assert re.search(r"/images/v[0-9a-f]{10}/\.derived/seo\.jpg\.1200\.jpg$", social)
+    assert client.get(social).headers["content-type"] == "image/jpeg"
+    assert f'<meta name="twitter:image" content="{expected_image}">' in response.text
     assert f'<meta property="og:image" content="{expected_image}">' in response.text
     assert "</script><script>alert(1)</script>" not in response.text
 
@@ -4174,13 +4268,34 @@ def _configure_purge(monkeypatch, calls, *, status_code=200, error=None):
     monkeypatch.setattr(media.httpx, "post", fake_post)
 
 
-def test_public_image_versioned_url_is_immutable_and_tagged(
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_original_denied_before_redirect_or_range(
+    client, tmp_path, monkeypatch, method
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(image_root, "a.jpg")
+    media.ensure_derivatives(image_root / "a.jpg")
+    for url in (
+        "/images/a.jpg",
+        media.public_url("a.jpg"),
+        "/images/v0123456789/a.jpg",
+    ):
+        response = client.request(
+            method, url, headers={"Range": "bytes=0-31"}, follow_redirects=False
+        )
+        assert response.status_code == 404
+        assert response.headers["cache-control"] == "no-store"
+        assert "location" not in response.headers
+
+
+def test_compatibility_versioned_original_is_immutable_and_tagged(
     client, tmp_path, monkeypatch
 ):
     image_root = _make_curation_root(tmp_path, monkeypatch)
     _add_real_image(image_root, "a.jpg")
     _configure_purge(monkeypatch, [])
 
+    monkeypatch.setattr(gallery_app.config, "PUBLIC_ORIGINALS", True)
     url = media.public_url("a.jpg")
     assert re.fullmatch(r"/images/v[0-9a-f]{10}/a\.jpg", url)
     response = client.get(url)
@@ -4194,6 +4309,7 @@ def test_public_image_unversioned_url_is_short_lived(client, tmp_path, monkeypat
     image_root = _make_curation_root(tmp_path, monkeypatch)
     _add_real_image(image_root, "a.jpg")
 
+    monkeypatch.setattr(gallery_app.config, "PUBLIC_ORIGINALS", True)
     response = client.get("/images/a.jpg")
     assert response.status_code == 200
     assert response.headers["cache-control"] == "public, max-age=3600"
@@ -4204,6 +4320,7 @@ def test_public_image_stale_token_redirects_to_current(client, tmp_path, monkeyp
     image_root = _make_curation_root(tmp_path, monkeypatch)
     _add_real_image(image_root, "a.jpg")
 
+    monkeypatch.setattr(gallery_app.config, "PUBLIC_ORIGINALS", True)
     response = client.get("/images/v0123456789/a.jpg", follow_redirects=False)
     assert response.status_code == 308
     assert response.headers["location"] == media.public_url("a.jpg")
@@ -4222,6 +4339,7 @@ def test_public_image_requires_approval(client, tmp_path, monkeypatch, image_sta
     for path in (
         "/images/a.jpg",
         f"/images/{token}/a.jpg",
+        media.derivative_url("a.jpg", 1200),
         f"/images/.derived/{thumb.name}",
         f"/images/{media.version_token(thumb)}/.derived/{thumb.name}",
     ):
@@ -4252,6 +4370,157 @@ def test_public_image_mount_serves_nothing_but_images(client, tmp_path, monkeypa
         assert response.status_code == 404, path
 
 
+def test_legacy_manifest_preserves_webps_while_backfilling_social(
+    client, tmp_path, monkeypatch
+):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(root, "old.jpg", size=(2000, 1000))
+    source = root / "old.jpg"
+    media.ensure_derivatives(source)
+    urls = [media.derivative_url(source.name, w) for w in (480, 1600, 2560)]
+    record = root / ".derived" / ".old.jpg.json"
+    build = json.loads(record.read_text())
+    build["widths"] = {
+        key.removesuffix(".webp"): entry
+        for key, entry in build["widths"].items()
+        if key.endswith(".webp")
+    }
+    record.write_text(json.dumps(build))
+    assert all(client.get(url).status_code == 200 for url in urls)
+    assert "og:image" not in client.get("/artwork/old.jpg").text
+    assert media.ensure_derivatives(source)
+    assert [media.derivative_url(source.name, w) for w in (480, 1600, 2560)] == urls
+    assert "og:image" in client.get("/artwork/old.jpg").text
+    assert not media.ensure_derivatives(source)
+
+
+def test_failed_social_backfill_preserves_legacy_webps(client, tmp_path, monkeypatch):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(root, "old.jpg", size=(2000, 1000))
+    source = root / "old.jpg"
+    media.ensure_derivatives(source)
+    urls = [media.derivative_url(source.name, w) for w in (480, 1600, 2560)]
+    record = root / ".derived" / ".old.jpg.json"
+    build = json.loads(record.read_text())
+    build["widths"] = {
+        key.removesuffix(".webp"): entry
+        for key, entry in build["widths"].items()
+        if key.endswith(".webp")
+    }
+    record.write_text(json.dumps(build))
+    media.derivative_path(source.name, 1200).unlink()
+
+    def fail_social(*_args, **_kwargs):
+        raise OSError("social write failed")
+
+    monkeypatch.setattr(media, "_save_social", fail_social)
+    assert media.ensure_derivatives(source)
+    assert record.is_file()
+    assert [media.derivative_url(source.name, w) for w in (480, 1600, 2560)] == urls
+    assert all(client.get(url).status_code == 200 for url in urls)
+    assert not media.derivative_path(source.name, 1200).exists()
+
+
+def test_social_jpeg_delivery_and_cleanup(client, tmp_path, monkeypatch):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(root, "a.jpg", size=(2000, 1600), orientation=6)
+    media.ensure_derivatives(root / "a.jpg")
+    _configure_purge(monkeypatch, [])
+    url = media.derivative_url("a.jpg", 1200)
+    assert _derived_size("a.jpg", 1200) == (1200, 1500)
+    response = client.get(url)
+    assert response.headers["content-type"] == "image/jpeg"
+    assert response.headers["cache-tag"] == media.cache_tag("a.jpg")
+    assert response.headers["cache-control"] == IMMUTABLE
+    stale = client.get(
+        "/images/v0123456789/.derived/a.jpg.1200.jpg", follow_redirects=False
+    )
+    assert stale.status_code == 308
+    assert stale.headers["location"] == url
+    for suffix in ("1200.webp", "480.jpg", "1600.jpg"):
+        (root / ".derived" / f"a.jpg.{suffix}").write_bytes(response.content)
+        assert client.get(f"/images/.derived/a.jpg.{suffix}").status_code == 404
+    media.derivative_path("a.jpg", 1200).write_bytes(b"stale")
+    assert client.get(url).status_code == 404
+    assert media.ensure_derivatives(root / "a.jpg")
+    assert media.derivative_url("a.jpg", 1200) != url
+    media.remove_derivatives("a.jpg")
+    assert not media.derivative_path("a.jpg", 1200).exists()
+
+
+@pytest.mark.parametrize("mode,ext", [("RGBA", "png"), ("RGBA", "webp"), ("P", "png")])
+def test_social_jpeg_flattens_transparency(tmp_path, monkeypatch, mode, ext):
+    from PIL import Image
+
+    root = _make_curation_root(tmp_path, monkeypatch)
+    path = root / f"alpha.{ext}"
+    image = Image.new(mode, (80, 40))
+    if mode == "P":
+        image.putpalette([0, 0, 0, 255, 0, 0])
+        image.paste(1, (40, 0, 80, 40))
+        image.save(path, transparency=0)
+    else:
+        image.paste((255, 0, 0, 128), (40, 0, 80, 40))
+        image.save(path, lossless=True)
+    media.ensure_derivatives(path)
+    with Image.open(media.derivative_path(path.name, 1200)) as card:
+        assert (card.format, card.mode, card.size) == ("JPEG", "RGB", image.size)
+        assert card.getpixel((10, 10)) == pytest.approx((249, 247, 242), abs=5)
+        expected = (255, 0, 0) if mode == "P" else (252, 123, 121)
+        assert card.getpixel((60, 10)) == pytest.approx(expected, abs=5)
+    with Image.open(media.derivative_path(path.name, 480)) as webp:
+        assert webp.convert("RGBA").getpixel((10, 10))[3] == 0
+
+
+def test_public_misses_are_read_only_and_admin_reconcile_repairs(
+    authed_client, tmp_path, monkeypatch
+):
+    intake = app.state.intake
+    authed_client.portal.call(intake.idle)
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(root, "a.jpg", collections=["flora"], size=(600, 300))
+    gallery_app.curation.upsert_collection({"id": "flora", "title": "Flora"})
+    source = root / "a.jpg"
+    sidecar = root / "a.json"
+    placeholder = media.placeholder_url()
+    original = media.public_url("a.jpg")
+    # Compatibility only affects direct URLs, never the links we publish.
+    monkeypatch.setattr(gallery_app.config, "PUBLIC_ORIGINALS", True)
+    with TestClient(gallery_app.create_app()) as public:
+        public.portal.call(public.app.state.intake.idle)
+        media.remove_derivatives("a.jpg")
+        before = sidecar.stat().st_mtime_ns
+        assert public.get(placeholder).status_code == 200
+        for _ in range(2):
+            for path in (
+                "/",
+                "/collections",
+                "/collections/flora",
+                "/join",
+                "/artwork/a.jpg",
+            ):
+                page = public.get(path)
+                assert page.status_code == 200
+                assert placeholder in page.text
+                assert original not in page.text and 'src=""' not in page.text
+            assert "og:image" not in page.text and "twitter:image" not in page.text
+            assert '"image":' not in page.text
+            sitemap = public.get("/sitemap.xml").text
+            assert "/artwork/a.jpg" in sitemap and "<image:loc>" not in sitemap
+        public.portal.call(public.app.state.intake.idle)
+        assert sidecar.stat().st_mtime_ns == before
+        assert not media.derivative_path("a.jpg", 480).exists()
+    for path in ("/admin", "/admin/review"):
+        assert media.admin_url("a.jpg", 480) in authed_client.get(path).text
+    row = authed_client.get("/admin/api/new-files").json()["gallery"][0]
+    assert row["url"] == media.admin_url("a.jpg")
+    assert authed_client.get(row["thumb_url"]).content == source.read_bytes()
+    assert authed_client.post("/admin/reconcile").status_code == 202
+    authed_client.portal.call(intake.idle)
+    assert placeholder not in authed_client.get("/artwork/a.jpg").text
+    assert ".1600.webp" in authed_client.get("/sitemap.xml").text
+
+
 def test_public_derivative_is_immutable_webp(client, tmp_path, monkeypatch):
     image_root = _make_curation_root(tmp_path, monkeypatch)
     _add_real_image(image_root, "a.jpg")
@@ -4272,7 +4541,8 @@ def test_public_image_edge_lifetime_capped_without_purge(client, tmp_path, monke
     _add_real_image(image_root, "a.jpg")
     monkeypatch.setattr(gallery_app.config, "CLOUDFLARE_API_TOKEN", "")
 
-    response = client.get(media.public_url("a.jpg"))
+    media.ensure_derivatives(image_root / "a.jpg")
+    response = client.get(media.derivative_url("a.jpg", 1200))
     assert response.headers["cache-control"] == f"{IMMUTABLE}, s-maxage=86400"
 
 
@@ -4468,7 +4738,7 @@ def test_derivative_regenerated_when_source_replaced(tmp_path, monkeypatch):
 
     assert media.version_token(source) != old_token
     # Stale derivative is not offered while the new one is missing.
-    assert media.derivative_url("a.jpg", 480) == media.public_url("a.jpg")
+    assert media.derivative_url("a.jpg", 480) == media.placeholder_url()
     assert media.ensure_derivatives(source) is True
     assert _derived_size("a.jpg", 480) == (480, 480)
     assert _derived_size("a.jpg", 1600) == (1000, 1000)
@@ -4496,7 +4766,7 @@ def test_soft_delete_removes_derivatives_and_purges(
     assert calls[0][1]["json"] == {"tags": [media.cache_tag("a.jpg")]}
 
 
-def test_corrupt_image_falls_back_to_original(client, tmp_path, monkeypatch, caplog):
+def test_corrupt_image_falls_back_to_placeholder(client, tmp_path, monkeypatch, caplog):
     image_root = _make_curation_root(tmp_path, monkeypatch)
     _add_image(image_root, "bad.jpg")
     (image_root / "bad.jpg").write_bytes(b"not an image")
@@ -4507,23 +4777,28 @@ def test_corrupt_image_falls_back_to_original(client, tmp_path, monkeypatch, cap
         assert media.ensure_derivatives(image_root / "bad.jpg") is False
     assert caplog.text.count("No derivatives for bad.jpg") == 1
     assert not media.derivative_path("bad.jpg", 480).exists()
-    assert media.derivative_url("bad.jpg", 480) == media.public_url("bad.jpg")
+    assert media.derivative_url("bad.jpg", 480) == media.placeholder_url()
     assert client.get("/").status_code == 200
 
 
-def test_animated_gif_gets_no_derivative(tmp_path, monkeypatch):
+@pytest.mark.parametrize("name", ["anim.gif", "anim.webp"])
+def test_animation_uses_first_frame_only(client, tmp_path, monkeypatch, name):
     from PIL import Image
 
     image_root = _make_curation_root(tmp_path, monkeypatch)
-    _add_image(image_root, "anim.gif")
+    _add_image(image_root, name)
     frames = [Image.new("RGB", (600, 600), color) for color in ("red", "blue")]
     frames[0].save(
-        image_root / "anim.gif", save_all=True, append_images=frames[1:], duration=50
+        image_root / name, save_all=True, append_images=frames[1:], duration=50
     )
 
-    media.ensure_derivatives(image_root / "anim.gif")
-    assert not media.derivative_path("anim.gif", 480).exists()
-    assert media.derivative_url("anim.gif", 480) == media.public_url("anim.gif")
+    media.ensure_derivatives(image_root / name)
+    assert client.get(media.public_url(name)).status_code == 404
+    for width in (480, 1200, 1600):
+        assert client.get(media.derivative_url(name, width)).status_code == 200
+        with Image.open(media.derivative_path(name, width)) as still:
+            assert not getattr(still, "is_animated", False)
+            assert still.getpixel((0, 0))[0] > 240
 
 
 def test_concurrent_derivative_builds_do_not_corrupt(tmp_path, monkeypatch, caplog):
@@ -4573,7 +4848,9 @@ def test_unapprove_purges_cdn_by_tag(authed_client, client, tmp_path, monkeypatc
     _add_real_image(image_root, "a.jpg")
     calls = []
     _configure_purge(monkeypatch, calls)
-    assert client.get("/images/a.jpg").status_code == 200
+    media.ensure_derivatives(image_root / "a.jpg")
+    social = media.derivative_url("a.jpg", 1200)
+    assert client.get(social).status_code == 200
 
     response = authed_client.post("/admin/unapprove/a.jpg")
     assert response.status_code == 200
@@ -4583,7 +4860,7 @@ def test_unapprove_purges_cdn_by_tag(authed_client, client, tmp_path, monkeypatc
     assert kwargs["headers"] == {"Authorization": "Bearer token"}
     assert kwargs["json"] == {"tags": [media.cache_tag("a.jpg")]}
     assert kwargs["timeout"] == 10.0
-    assert client.get("/images/a.jpg").status_code == 404
+    assert client.get(social).status_code == 404
 
 
 @pytest.mark.parametrize("failure", ["http_500", "timeout"])
@@ -4654,14 +4931,17 @@ def test_grids_use_thumbnails_and_detail_uses_display(client, tmp_path, monkeypa
         f'{media.derivative_url("a.jpg", 2560)} 2000w'
     )
     assert media.derivative_srcset("a.jpg") == srcset
-    # Inline image and the enlarged view both offer the derivatives; the
-    # original is only linked, never listed as a candidate.
+    # The original is neither linked nor listed as a candidate.
     assert f'srcset="{srcset}" sizes="(max-width: 900px)' in detail
     assert f'data-srcset="{srcset}"' in detail
     assert original not in srcset
-    assert f'<a href="{original}"' in detail
-    assert f'<meta property="og:image" content="https://artazzen.com{original}">' in (
-        detail
+    assert original not in detail
+    largest = media.derivative_url("a.jpg", 2560)
+    assert f'<a href="{largest}"' in detail
+    assert f'data-full="{largest}"' in detail
+    social = media.derivative_url("a.jpg", 1200)
+    assert (
+        f'<meta property="og:image" content="https://artazzen.com{social}">' in detail
     )
 
 
@@ -4697,15 +4977,17 @@ def test_artwork_zoom_restores_responsive_image(client, tmp_path, monkeypatch):
         image = page.locator("dialog img")
         toggle = page.locator("[data-zoom-toggle]")
         fitted = origin + media.derivative_url("zoom.jpg", 2560)
-        original = origin + media.public_url("zoom.jpg")
+        assert link.get_attribute("href") == media.largest_url("zoom.jpg")
         link.click()
         expect(image).to_have_js_property("currentSrc", fitted)
         toggle.click()
-        expect(image).to_have_js_property("currentSrc", original)
-        toggle.click()
+        expect(toggle).to_have_text("Fit to screen")
         expect(image).to_have_js_property("currentSrc", fitted)
         toggle.click()
-        expect(image).to_have_js_property("currentSrc", original)
+        expect(toggle).to_have_text("Full size")
+        expect(image).to_have_js_property("currentSrc", fitted)
+        toggle.click()
+        expect(image).to_have_js_property("currentSrc", fitted)
         page.keyboard.press("Escape")
         link.click()
         expect(image).to_have_js_property("currentSrc", fitted)
@@ -4716,6 +4998,7 @@ def test_unapproved_collection_cover_falls_back_to_member(tmp_path, monkeypatch)
     image_root = _make_curation_root(tmp_path, monkeypatch)
     _add_real_image(image_root, "member.jpg", collections=["flora"])
     _add_real_image(image_root, "draft.jpg", status="pending", collections=["flora"])
+    media.ensure_derivatives(image_root / "member.jpg")
     entry = gallery_app.curation.upsert_collection(
         {"id": "flora", "title": "Flora", "cover": "draft.jpg"}
     )
@@ -4800,10 +5083,12 @@ def test_urls_percent_encode_filenames(client, tmp_path, monkeypatch):
     thumb_url = media.derivative_url(name, 480)
     assert " " not in thumb_url
     assert media.admin_url(name) == "/admin/image/APEX-XO-21OCT2025-%20-%2053.JPG"
-    assert client.get(url).status_code == 200
+    assert client.get(url).status_code == 404
     assert client.get(thumb_url).headers["content-type"] == "image/webp"
-    stale = client.get(f"/images/v0123456789/{name}", follow_redirects=False)
-    assert stale.headers["location"] == url
+    stale = client.get(
+        f"/images/v0123456789/.derived/{name}.480.webp", follow_redirects=False
+    )
+    assert stale.headers["location"] == thumb_url
 
 
 @pytest.mark.parametrize("image_status", ["pending", "hidden"])
@@ -6030,3 +6315,22 @@ def test_connect_timeout_stays_retryable(monkeypatch, tmp_path):
         (gallery_app.ai_metadata._file_signature(image_path), 0, 0.0),
     )
     assert gallery_app.ai_metadata._auto_retry_due(image_path, metadata)
+
+
+def test_split_stream_handlers_send_info_to_stdout_and_warnings_to_stderr():
+    import logging
+
+    out, err = io.StringIO(), io.StringIO()
+    logger = logging.getLogger("test.split_streams")
+    logger.propagate = False
+    logger.setLevel(logging.DEBUG)
+    logger.handlers = config.split_stream_handlers(out, err)
+
+    logger.info("seen")
+    logger.warning("careful")
+    logger.error("broken")
+
+    assert out.getvalue() == "INFO:test.split_streams:seen\n"
+    assert err.getvalue() == (
+        "WARNING:test.split_streams:careful\nERROR:test.split_streams:broken\n"
+    )

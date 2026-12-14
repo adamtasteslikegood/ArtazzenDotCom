@@ -2,6 +2,7 @@ import asyncio
 import json
 import threading
 import time
+from contextvars import ContextVar
 from types import SimpleNamespace
 
 from PIL import Image, ImageCms
@@ -64,6 +65,31 @@ async def test_events_during_processing_coalesce_without_losing_last(monkeypatch
     finally:
         release.set()
         await intake.close()
+
+
+async def test_intake_reuses_and_releases_its_image_thread(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "IMAGES_DIR", tmp_path)
+    current_batch = ContextVar("current_batch")
+    seen = []
+
+    def process(name):
+        seen.append((threading.current_thread(), current_batch.get(), name))
+
+    monkeypatch.setattr(watcher, "_process_file", process)
+    intake = watcher.Intake()
+    try:
+        for name in ("one.jpg", "two.png"):
+            token = current_batch.set(name)
+            try:
+                await intake.changed(name)
+                await intake.idle()
+            finally:
+                current_batch.reset(token)
+        worker = seen[0][0]
+        assert seen == [(worker, "one.jpg", "one.jpg"), (worker, "two.png", "two.png")]
+    finally:
+        await intake.close()
+    assert not worker.is_alive()
 
 
 async def test_reconcile_out_of_band_files_and_restart(tmp_path, monkeypatch):

@@ -6,8 +6,6 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- Gallery intake now processes committed admin changes by filename instead of scanning every five seconds. Use the admin discovery action after out-of-band volume changes; startup also recovers missed work. Ordinary reads never start automatic AI or build derivatives.
-- Catalog fields are read from sidecars, never harvested from embedded image metadata. WebP processing still respects image orientation and transparency and does not alter originals.
 - Railway settings moved from `railway.json` (Config as Code, deprecated) to
   Infrastructure as Code in `.railway/railway.ts`. The seeding start command
   for pull-request previews now belongs to `pr-preview-base-env`, the base
@@ -16,6 +14,31 @@ All notable changes to this project will be documented in this file.
   still start from the `Procfile`.
   Railway does not read `.railway/` on deploy: the file takes effect only when
   `railway config apply` is run (`.railway/README.md`).
+- Public artwork URLs now default to derivatives only, including zoom, social previews and sitemap images. If the 1600 px WebP is missing or stale, the sitemap keeps the artwork page but omits the image instead of linking to the original. Before production rollout, verify backfill and purge previously cached originals as described in `Readme.md`.
+
+## [0.6.1] - 2026-12-13
+
+### Changed
+
+- The sitemap lists each approved artwork's 1600 px WebP when it is current. If the WebP is missing or stale, the sitemap lists the original. Artwork `<lastmod>` now accounts for changes to the listed image as well as the source and sidecar.
+
+### Fixed
+
+- Log records below WARNING go to stdout and warnings and errors to stderr, for the app and for uvicorn's server messages. Railway marks every stderr line as an error, so routine INFO lines no longer show up as errors there.
+
+## [0.6.0] - 2026-12-11
+
+### Changed
+
+- Gallery intake queues committed admin changes by filename on one worker instead of scanning every five seconds. After direct volume changes, finish copying files, click **Discover files** in admin review, then refresh. Startup also reconciles the volume. Ordinary reads never start automatic AI or build derivatives.
+- Catalog fields come from JSON sidecars, not embedded EXIF, IPTC or XMP. WebP rendering still respects orientation and transparency without modifying originals.
+- The upscaler releases decoded image buffers before writing the master. Running image phases in short-lived child processes is opt-in (`UPSCALER_ISOLATE_IMAGE_JOBS=1`); the default remains in-process.
+
+### Rollout
+
+- WebPs without build records regenerate once in the background. Approved images may temporarily serve originals, increasing transfer and processing costs. No new gallery settings are required.
+- Removing the timer does not guarantee lower idle RAM or service sleep. Background work and retries can be delayed while a service sleeps.
+- Regression tests cover targeted intake, discovery, sidecar reads and derivative recovery. Staging smoke checks after the intake change returned 200 for the gallery, a WebP thumbnail and `robots.txt`; they did not establish that all derivatives had rebuilt.
 
 ## [0.5.0] - 2026-12-06
 

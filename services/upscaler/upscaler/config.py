@@ -97,6 +97,7 @@ class Settings:
     # purpose because a 4x master is 16x the input's pixels.
     max_output_megapixels: float = 400.0
     print_dpi: int = 300
+    isolate_image_jobs: bool = False
 
     def __post_init__(self) -> None:
         if self.replicate_model == DEFAULT_MODEL and self.replicate_tile <= 100:
@@ -148,4 +149,6 @@ class Settings:
                 "UPSCALER_MAX_OUTPUT_MEGAPIXELS", 400.0
             ),
             print_dpi=_positive_int("UPSCALER_PRINT_DPI", 300),
+            isolate_image_jobs=os.getenv("UPSCALER_ISOLATE_IMAGE_JOBS", "").strip()
+            == "1",
         )

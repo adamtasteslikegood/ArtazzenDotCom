@@ -136,8 +136,8 @@ def test_same_size_replacement_invalidates_every_derivative_read(root):
     assert replacement.stat().st_size == old.st_size
     os.utime(replacement, ns=(old.st_atime_ns, old.st_mtime_ns))
     os.replace(replacement, source)
-    assert media.derivative_url(source.name, config.THUMB_WIDTH) == media.public_url(
-        source.name
+    assert (
+        media.derivative_url(source.name, config.THUMB_WIDTH) == media.placeholder_url()
     )
     assert media.derivative_srcset(source.name) == ""
     assert media.admin_preview_path(source.name, config.THUMB_WIDTH) == source

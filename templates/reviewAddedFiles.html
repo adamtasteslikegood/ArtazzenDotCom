@@ -412,7 +412,7 @@
         }
 
         const img = document.createElement('img');
-        img.src = item.thumb_url || item.url;
+        img.src = item.thumb_url;
         img.alt = item.metadata?.title || item.title || item.name;
         img.loading = 'lazy';
         card.appendChild(img);
