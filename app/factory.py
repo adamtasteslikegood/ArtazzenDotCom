@@ -40,6 +40,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         await intake.close()
+        await asyncio.to_thread(media.flush_purges)
 
 
 def create_app() -> FastAPI:

@@ -6,6 +6,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -39,8 +40,12 @@ PAGES_TAG = "pages"
 # only bounds how long a page stays stale after a purge that failed.
 PAGE_EDGE_SECONDS = 7 * 86400
 PAGE_EDGE_SECONDS_NO_PURGE = 300
-# Cloudflare's Free plan allows 5 tag purges a minute, across the account.
-PAGES_PURGE_INTERVAL = 15.0
+# Cloudflare's Free plan allows 5 tag purges a minute, across the account, and
+# 100 tags in one. Purges wait PURGE_SETTLE so one admin action's tags share a
+# request, and requests are at least PURGE_INTERVAL apart.
+PURGE_SETTLE = 1.0
+PURGE_INTERVAL = 15.0
+PURGE_BATCH = 100
 
 _TOKEN_RE = re.compile(r"^v[0-9a-f]{10}$")
 # Sources whose derivatives failed to build, keyed by path with the file
@@ -626,67 +631,77 @@ def purge_configured() -> bool:
     return bool(config.CLOUDFLARE_API_TOKEN and config.CLOUDFLARE_ZONE_ID)
 
 
-def _purge_tags(tags: list[str], what: str) -> None:
-    """Drop everything carrying one of `tags` from the Cloudflare edge cache.
+_purge_lock = threading.Lock()
+_purge_pending: dict[str, str] = {}  # cache tag -> what it is, for the log
+_purge_timer: threading.Timer | None = None
+_purge_sent_at = float("-inf")
 
-    Never raises: the change that triggered it has already succeeded.
+
+def _arm_purge() -> None:
+    """Schedule the next purge request. Call with `_purge_lock` held."""
+    global _purge_timer
+    wait = max(PURGE_SETTLE, _purge_sent_at + PURGE_INTERVAL - time.monotonic())
+    _purge_timer = threading.Timer(wait, flush_purges)
+    _purge_timer.daemon = True  # a purge must not keep the process from exiting
+    _purge_timer.start()
+
+
+def _queue_purge(tag: str, what: str) -> None:
+    with _purge_lock:
+        _purge_pending[tag] = what
+        if _purge_timer is None:
+            _arm_purge()
+
+
+def flush_purges() -> None:
+    """Send the queued purges to Cloudflare now, in one request.
+
+    Never raises: the change that queued a purge has already succeeded. Runs
+    on the purge timer, and at shutdown so a queued purge is not lost.
     """
-    if not purge_configured():
-        logger.info("CDN purge skipped for %s: Cloudflare is not configured", what)
-        return
+    global _purge_timer, _purge_sent_at
+    with _purge_lock:
+        if _purge_timer is not None:
+            _purge_timer.cancel()
+            _purge_timer = None
+        batch = {
+            tag: _purge_pending.pop(tag) for tag in sorted(_purge_pending)[:PURGE_BATCH]
+        }
+        if not batch or not purge_configured():
+            return
+        _purge_sent_at = time.monotonic()
+        if _purge_pending:
+            _arm_purge()
     try:
         response = httpx.post(
             "https://api.cloudflare.com/client/v4/zones/"
             f"{config.CLOUDFLARE_ZONE_ID}/purge_cache",
             headers={"Authorization": f"Bearer {config.CLOUDFLARE_API_TOKEN}"},
-            json={"tags": tags},
+            json={"tags": list(batch)},
             timeout=10.0,
         )
         response.raise_for_status()
     except httpx.HTTPError as exc:
-        logger.warning("CDN purge failed for %s: %s", what, exc)
+        logger.warning("CDN purge failed for %s: %s", ", ".join(batch.values()), exc)
 
 
 def purge_public(filename: str) -> None:
-    """Drop an image and its derivatives from the Cloudflare edge cache.
+    """Queue an image and its derivatives for removal from the Cloudflare edge.
 
     Called after an image stops being public.
     """
-    _purge_tags([cache_tag(filename)], filename)
-
-
-_pages_lock = threading.Lock()
-_pages_window: threading.Timer | None = None
-_pages_dirty = False
+    if not purge_configured():
+        logger.info("CDN purge skipped for %s: Cloudflare is not configured", filename)
+        return
+    _queue_purge(cache_tag(filename), filename)
 
 
 def purge_pages() -> None:
-    """Drop every public page from the Cloudflare edge cache, without blocking.
+    """Queue every public page for removal from the Cloudflare edge.
 
-    Call it after any change to what a public page shows, from any thread. The
-    first call purges at once on its own thread. Calls in the next
-    `PAGES_PURGE_INTERVAL` seconds share one purge at the end of that time, so
-    the last change is always purged and a busy curating session stays inside
-    Cloudflare's rate limit. A purge still waiting when the process exits is
-    dropped; startup purges again.
+    Call it after any change to what a public page shows, from any thread; it
+    never blocks. Image and page purges share one queue, so the last change is
+    always purged and a busy curating session stays inside Cloudflare's limit.
     """
-    global _pages_window, _pages_dirty
-    if not purge_configured():
-        return
-    with _pages_lock:
-        if _pages_window is not None:
-            _pages_dirty = True
-            return
-        _pages_window = threading.Timer(PAGES_PURGE_INTERVAL, _pages_window_closed)
-        _pages_window.daemon = True
-        _pages_window.start()
-    threading.Thread(target=_purge_tags, args=([PAGES_TAG], "public pages")).start()
-
-
-def _pages_window_closed() -> None:
-    global _pages_window, _pages_dirty
-    with _pages_lock:
-        _pages_window = None
-        dirty, _pages_dirty = _pages_dirty, False
-    if dirty:
-        purge_pages()
+    if purge_configured():
+        _queue_purge(PAGES_TAG, "public pages")

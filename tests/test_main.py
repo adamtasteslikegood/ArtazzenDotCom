@@ -4198,15 +4198,31 @@ def _derived_size(name, width):
         return image.size
 
 
-def _configure_purge(monkeypatch, calls, *, status_code=200, error=None, pages=False):
+def _configure_purge(monkeypatch, calls, *, status_code=200, error=None):
     """Enable Cloudflare purge with a stubbed HTTP call recorded in `calls`.
 
-    Page purges run on their own threads, so only tests of them pass `pages`.
+    Queued purges are sent only by `media.flush_purges()`: the purge timer is
+    replaced by one that never fires. Returns the timers the queue created.
     """
     import httpx
 
-    if not pages:
-        monkeypatch.setattr(media, "purge_pages", lambda: None)
+    timers = []
+
+    class Timer:
+        def __init__(self, interval, function):
+            self.interval, self.function = interval, function
+            timers.append(self)
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+
+    monkeypatch.setattr(media, "threading", SimpleNamespace(Timer=Timer))
+    monkeypatch.setattr(media, "_purge_pending", {})
+    monkeypatch.setattr(media, "_purge_timer", None)
+    monkeypatch.setattr(media, "_purge_sent_at", float("-inf"))
 
     monkeypatch.setattr(gallery_app.config, "CLOUDFLARE_API_TOKEN", "token")
     monkeypatch.setattr(gallery_app.config, "CLOUDFLARE_ZONE_ID", "zone")
@@ -4218,6 +4234,7 @@ def _configure_purge(monkeypatch, calls, *, status_code=200, error=None, pages=F
         return httpx.Response(status_code, request=httpx.Request("POST", url))
 
     monkeypatch.setattr(media.httpx, "post", fake_post)
+    return timers
 
 
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
@@ -4714,8 +4731,9 @@ def test_soft_delete_removes_derivatives_and_purges(
     assert not media.derivative_path("a.jpg", 1600).exists()
     assert not media.derivative_path("a.jpg", 2560).exists()
     assert (image_root / ".trash" / "a.jpg").is_file()
+    media.flush_purges()
     assert len(calls) == 1
-    assert calls[0][1]["json"] == {"tags": [media.cache_tag("a.jpg")]}
+    assert calls[0][1]["json"] == {"tags": [media.cache_tag("a.jpg"), media.PAGES_TAG]}
 
 
 def test_corrupt_image_falls_back_to_placeholder(client, tmp_path, monkeypatch, caplog):
@@ -4806,11 +4824,13 @@ def test_unapprove_purges_cdn_by_tag(authed_client, client, tmp_path, monkeypatc
 
     response = authed_client.post("/admin/unapprove/a.jpg")
     assert response.status_code == 200
+    assert calls == []  # queued: the image and the pages go in one request
+    media.flush_purges()
     assert len(calls) == 1
     url, kwargs = calls[0]
     assert url == "https://api.cloudflare.com/client/v4/zones/zone/purge_cache"
     assert kwargs["headers"] == {"Authorization": "Bearer token"}
-    assert kwargs["json"] == {"tags": [media.cache_tag("a.jpg")]}
+    assert kwargs["json"] == {"tags": [media.cache_tag("a.jpg"), media.PAGES_TAG]}
     assert kwargs["timeout"] == 10.0
     assert client.get(social).status_code == 404
 
@@ -4831,9 +4851,10 @@ def test_purge_failure_does_not_fail_admin_action(
 
     with caplog.at_level("WARNING", logger="app.media"):
         response = authed_client.post("/admin/unapprove/a.jpg")
+        media.flush_purges()
     assert response.status_code == 200
     assert len(calls) == 1
-    assert "CDN purge failed for a.jpg" in caplog.text
+    assert "CDN purge failed for a.jpg, public pages" in caplog.text
     assert json.loads((image_root / "a.json").read_text())["status"] == "pending"
 
 
@@ -4847,6 +4868,7 @@ def test_purge_skipped_when_cloudflare_unconfigured(
     monkeypatch.setattr(gallery_app.config, "CLOUDFLARE_ZONE_ID", "")
 
     assert authed_client.post("/admin/unapprove/a.jpg").status_code == 200
+    media.flush_purges()
     assert calls == []
 
 
@@ -4858,28 +4880,6 @@ def _record_page_purges(monkeypatch):
     purges = []
     monkeypatch.setattr(media, "purge_pages", lambda: purges.append(True))
     return purges
-
-
-def _inline_page_purges(monkeypatch):
-    """Run page purges on the calling thread; return the throttle timers made."""
-    timers = []
-
-    class Timer:
-        def __init__(self, interval, function):
-            self.interval, self.function = interval, function
-            timers.append(self)
-
-        def start(self):
-            pass
-
-    class Thread:
-        def __init__(self, target, args):
-            self.start = lambda: target(*args)
-
-    monkeypatch.setattr(media, "threading", SimpleNamespace(Timer=Timer, Thread=Thread))
-    monkeypatch.setattr(media, "_pages_window", None)
-    monkeypatch.setattr(media, "_pages_dirty", False)
-    return timers
 
 
 def test_public_pages_are_edge_cacheable_under_one_tag(client, tmp_path, monkeypatch):
@@ -5020,48 +5020,59 @@ def test_intake_purges_pages_when_ai_fills_a_public_work(
     assert bool(purges) is purged
 
 
-def test_page_purges_are_immediate_then_one_per_interval(monkeypatch):
+def test_purges_share_one_request_and_keep_their_distance(monkeypatch):
     calls = []
-    _configure_purge(monkeypatch, calls, pages=True)
-    timers = _inline_page_purges(monkeypatch)
+    timers = _configure_purge(monkeypatch, calls)
 
     media.purge_pages()
-    assert [kwargs["json"] for _, kwargs in calls] == [{"tags": [media.PAGES_TAG]}]
-    assert [timer.interval for timer in timers] == [media.PAGES_PURGE_INTERVAL]
+    media.purge_public("a.jpg")
+    media.purge_pages()
+    assert calls == []
+    assert [timer.interval for timer in timers] == [media.PURGE_SETTLE]
+    timers[0].function()
+    assert [kwargs["json"] for _, kwargs in calls] == [
+        {"tags": [media.cache_tag("a.jpg"), media.PAGES_TAG]}
+    ]
 
-    media.purge_pages()
-    media.purge_pages()
-    assert len(calls) == 1 and len(timers) == 1
-    timers[0].function()  # the interval ends: one purge covers both changes
-    assert len(calls) == 2 and len(timers) == 2
+    media.purge_pages()  # the next request waits out the rest of the interval
+    assert len(calls) == 1 and len(timers) == 2
+    assert media.PURGE_INTERVAL - 1 < timers[1].interval <= media.PURGE_INTERVAL
+    media.flush_purges()
+    assert len(calls) == 2
+    media.flush_purges()  # nothing queued: nothing sent
+    assert len(calls) == 2
 
-    timers[1].function()  # nothing changed in the second interval
-    assert len(calls) == 2 and len(timers) == 2
-    media.purge_pages()
-    assert len(calls) == 3 and len(timers) == 3
+
+def test_more_tags_than_one_request_holds_wait_for_the_next(monkeypatch):
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    for number in range(media.PURGE_BATCH + 5):
+        media.purge_public(f"{number}.jpg")
+
+    media.flush_purges()
+    assert [len(kwargs["json"]["tags"]) for _, kwargs in calls] == [media.PURGE_BATCH]
+    assert len(timers) == 2  # the rest is scheduled, an interval later
+    media.flush_purges()
+    assert [len(kwargs["json"]["tags"]) for _, kwargs in calls][1:] == [5]
 
 
 def test_page_purge_does_nothing_without_cloudflare(monkeypatch):
     calls = []
-    _configure_purge(monkeypatch, calls, pages=True)
+    timers = _configure_purge(monkeypatch, calls)
     monkeypatch.setattr(gallery_app.config, "CLOUDFLARE_API_TOKEN", "")
-    timers = _inline_page_purges(monkeypatch)
 
     media.purge_pages()
+    media.flush_purges()
     assert calls == [] and timers == []
 
 
-def test_page_purge_failure_is_logged_not_raised(monkeypatch, caplog):
-    import httpx
-
+def test_shutdown_sends_queued_purges(tmp_path, monkeypatch):
+    _make_curation_root(tmp_path, monkeypatch)
     calls = []
-    _configure_purge(monkeypatch, calls, pages=True, error=httpx.ReadTimeout("slow"))
-    _inline_page_purges(monkeypatch)
-
-    with caplog.at_level("WARNING", logger="app.media"):
-        media.purge_pages()
-    assert len(calls) == 1
-    assert "CDN purge failed for public pages" in caplog.text
+    _configure_purge(monkeypatch, calls)
+    with TestClient(gallery_app.create_app()):
+        assert calls == []
+    assert [kwargs["json"] for _, kwargs in calls] == [{"tags": [media.PAGES_TAG]}]
 
 
 def test_grids_use_thumbnails_and_detail_uses_display(client, tmp_path, monkeypatch):

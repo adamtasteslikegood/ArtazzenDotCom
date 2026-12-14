@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - Every response under `/admin` is sent with `Cache-Control: no-store`.
+- Cloudflare purges are batched. The purge of an unapproved or deleted image is sent in one request with the page purge, about a second after the change, or up to 15 seconds after it when another purge was just sent. It used to be sent on its own right after the change. Shutdown sends purges that are still waiting.
 - Public artwork URLs now default to derivatives only, including zoom, social previews and sitemap images. If the 1600 px WebP is missing or stale, the sitemap keeps the artwork page but omits the image instead of linking to the original. Before production rollout, verify backfill and purge previously cached originals as described in `Readme.md`.
 
 ## [0.6.1] - 2026-12-13
