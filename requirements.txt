@@ -62,7 +62,7 @@ stevedore==5.10.0
 typer==0.29.3
 types-pillow==10.2.0.20240822
 typing-extensions==4.16.0
-typing-inspection==0.4.4
+typing-inspection==0.4.5
 ujson==6.1.0
 urllib3==2.8.0
 uvicorn==0.56.0
