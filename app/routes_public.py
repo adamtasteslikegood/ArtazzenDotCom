@@ -44,10 +44,11 @@ def sitemap_xml():
         path: str,
         source_paths: list[Path] | None = None,
         image_url: str | None = None,
+        image_changed: float | None = None,
     ) -> None:
         url = ElementTree.SubElement(root, "url")
         ElementTree.SubElement(url, "loc").text = f"{site}{path}"
-        lastmod = _latest_lastmod(source_paths or [])
+        lastmod = _latest_lastmod(source_paths or [], image_changed)
         if lastmod:
             ElementTree.SubElement(url, "lastmod").text = lastmod
         if image_url:
@@ -88,13 +89,19 @@ def sitemap_xml():
                 member_paths.extend(_artwork_paths(name))
         add_url(f"/collections/{quote(slug, safe='')}", member_paths)
 
-    for item in media.list_artworks(status_filter="approved"):
+    for item in sidecars.get_artwork_files(status_filter="approved"):
         name = item.get("name", "")
         if isinstance(name, str) and name:
+            # The 1600 px WebP, not the original: crawlers that follow
+            # sitemap images fetch every one (the original until built).
+            # Its file dates the entry too, so <lastmod> moves when the
+            # listed image does.
+            image_url, image_changed = media.display_asset(name)
             add_url(
                 f"/artwork/{quote(name, safe='')}",
                 _artwork_paths(name),
-                image_url=item.get("url"),
+                image_url=image_url,
+                image_changed=image_changed,
             )
 
     xml = ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
@@ -115,9 +122,12 @@ def _artwork_paths(name: str) -> list[Path]:
     return [path for path in paths if path.is_file()]
 
 
-def _latest_lastmod(paths: list[Path]) -> str | None:
-    """Format the newest available file mtime as sitemap UTC ISO-8601."""
-    mtimes = []
+def _latest_lastmod(paths: list[Path], changed: float | None = None) -> str | None:
+    """Format the newest available file mtime as sitemap UTC ISO-8601.
+
+    `changed` is one more timestamp to count: when the listed image changed.
+    """
+    mtimes = [] if changed is None else [changed]
     for path in paths:
         try:
             mtimes.append(path.stat().st_mtime)

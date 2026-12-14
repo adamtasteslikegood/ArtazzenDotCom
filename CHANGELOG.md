@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-13
+
+### Changed
+
+- The sitemap lists each approved artwork's 1600 px WebP when it is current. If the WebP is missing or stale, the sitemap lists the original. Artwork `<lastmod>` now accounts for changes to the listed image as well as the source and sidecar.
+
+### Fixed
+
+- Log records below WARNING go to stdout and warnings and errors to stderr, for the app and for uvicorn's server messages. Railway marks every stderr line as an error, so routine INFO lines no longer show up as errors there.
+
 ## [0.6.0] - 2026-12-11
 
 ### Changed

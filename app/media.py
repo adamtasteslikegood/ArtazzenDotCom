@@ -169,6 +169,24 @@ def derivative_url(filename: str, width: int) -> str:
     return public_url(filename)
 
 
+def display_asset(filename: str) -> tuple[str, float | None]:
+    """URL of the display image and when that file last changed.
+
+    The image is the WebP, or the original until it is built. The time is the
+    later of the file's modified and change times, which `version_token`
+    also follows, so it moves whenever the URL does (None if unreadable).
+    """
+    source = sidecars._resolve_image_path(filename)
+    asset = _available(source, config.DISPLAY_WIDTH)
+    path = asset[0] if asset else source
+    url = _derived_url(path) if asset else public_url(filename)
+    try:
+        stat = path.stat()
+    except OSError:
+        return url, None
+    return url, max(stat.st_mtime, stat.st_ctime)
+
+
 def derivative_srcset(filename: str) -> str:
     """`srcset` of the display and large derivatives that exist ('' if none).
 
