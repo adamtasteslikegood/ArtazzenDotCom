@@ -1,13 +1,12 @@
-import { defineRailway, preserve, project, service, type VariableValue } from 'railway/iac';
+import { defineRailway, preserve, project, service, volume, type VariableValue } from 'railway/iac';
 
 // Railway Infrastructure as Code for the gallery service (replaces railway.json).
 // Railway never reads this file during a deploy: nothing here changes until
 // someone runs `railway config plan` and `railway config apply` (see README.md
 // in this directory). Apply it to one environment at a time.
 
-// This file manages only the gallery service. The upscaler service in the same
-// project is left to the dashboard. A partial keeps `config apply` from
-// deleting resources this file does not declare.
+// This partial manages the gallery and its volume, not the upscaler or
+// buckets. Fields of a managed resource can still be removed by omission.
 // See https://docs.railway.com/infrastructure-as-code#multi-repo-projects
 export const partial = 'ArtazzenDotCom';
 
@@ -25,31 +24,37 @@ const SEEDING_START_COMMAND =
 export default defineRailway((ctx) => {
   const isProduction = ctx.isEnvironment('production');
   const isPreviewBase = ctx.isEnvironment('pr-preview-base-env');
+  const isStaging = ctx.isEnvironment('staging-dev');
+  if (!isProduction && !isPreviewBase && !isStaging) {
+    throw new Error('Target production, staging-dev or pr-preview-base-env, not a PR.');
+  }
 
-  // The values live in Railway. preserve() declares each variable so
-  // `config plan` keeps its value instead of rejecting it as undeclared.
-  // Add a variable here before you set it in the dashboard.
+  // preserve() keeps a live value, not a default. In managed mode, omitting
+  // a live variable can plan its deletion. Review every plan before applying.
   const env: Record<string, VariableValue> = {
     ADMIN_PASSWORD: preserve(),
     ADMIN_USERNAME: preserve(),
     AI_METADATA_ENABLED: preserve(),
-    AWS_ACCESS_KEY_ID: preserve(),
-    AWS_DEFAULT_REGION: preserve(),
-    AWS_ENDPOINT_URL: preserve(),
-    AWS_SECRET_ACCESS_KEY: preserve(),
     IMAGES_DIR: preserve(),
-    MY_OPENAI_API_KEY: preserve(),
-    OPENAI_API_KEY: preserve(),
     OPENAI_IMAGE_METADATA_MAX_TOKENS: preserve(),
     OPENAI_IMAGE_METADATA_TEMPERATURE: preserve(),
     OPENAI_TIMEOUT_SECONDS: preserve(),
-    S3_BUCKET_NAME: preserve(),
   };
   if (isPreviewBase) {
     // The read-only seed link previews download from (BRANCHING_STRATEGY.md,
     // "Seeding preview images"). Set it on pr-preview-base-env, unsealed,
     // before the first plan; previews copy it. Never set it in production.
     env.SEED_ARCHIVE_URL = preserve();
+  } else {
+    // Only existing non-preview services use these settings. PR code must
+    // never inherit bucket credentials or paid API keys from the base.
+    env.AWS_ACCESS_KEY_ID = preserve();
+    env.AWS_DEFAULT_REGION = preserve();
+    env.AWS_ENDPOINT_URL = preserve();
+    env.AWS_SECRET_ACCESS_KEY = preserve();
+    env.S3_BUCKET_NAME = preserve();
+    env.MY_OPENAI_API_KEY = preserve();
+    env.OPENAI_API_KEY = preserve();
   }
   if (isProduction) {
     // Set only in production (as of 2026-11-30).
@@ -58,16 +63,21 @@ export default defineRailway((ctx) => {
     env.UPSCALER_URL = preserve();
   }
 
-  // Source repo and branch, domains, the /data/images volume, region and
-  // replicas are left out on purpose: they differ per environment and stay as
-  // they are in the dashboard.
+  // Omitting the attachment would detach the existing gallery volume.
+  // Use its Railway name, not a bucket or an environment-specific ID.
+  // Keep the live size and region explicit: omitting them plans a reset.
+  const images = volume('artazzendotcom-volume', {
+    region: 'us-east4-eqdc4a',
+    sizeMB: 5000,
+  });
   const gallery = service('ArtazzenDotCom', {
     build: { builder: 'RAILPACK', buildEnvironment: 'V3' },
+    volumeMounts: { '/data/images': images },
     ...(isPreviewBase ? { start: SEEDING_START_COMMAND } : {}),
     env,
   });
 
   return project('ArtazZen.com', {
-    resources: [gallery],
+    resources: [gallery, images],
   });
 });

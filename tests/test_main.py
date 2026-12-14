@@ -1873,29 +1873,24 @@ def test_seed_start_pulls_only_in_pull_request_environments(monkeypatch):
         "run_pull",
         lambda environ: pulled.append(environ["RAILWAY_ENVIRONMENT_NAME"]) or "ok",
     )
-    for name in ("staging-dev", "production", "pr-preview", "my-pr-12-copy", ""):
+    for name in (
+        "staging-dev",
+        "production",
+        "pr-preview-base-env",
+        "my-pr-12-copy",
+        "",
+    ):
         seed.start({**ARCHIVE_ENV, "RAILWAY_ENVIRONMENT_NAME": name})
     assert pulled == []
     seed.start({**ARCHIVE_ENV, "RAILWAY_ENVIRONMENT_NAME": "ArtazzenDotCom-pr-252"})
     assert pulled == ["ArtazzenDotCom-pr-252"]
 
 
-def test_railway_iac_seeds_previews_through_the_preview_base_only():
+def test_railway_iac_replaces_legacy_config():
     # Config as Code is gone; Railway would still auto-detect a root file.
     assert not (REPO_ROOT / "railway.json").exists()
     assert not (REPO_ROOT / "railway.toml").exists()
-    source = (REPO_ROOT / ".railway" / "railway.ts").read_text()
-    assert "export const partial = 'ArtazzenDotCom';" in source
-    # Previews are copies of pr-preview-base-env, so only that base gets the
-    # seeding start command; staging-dev and production keep the Procfile.
-    assert "...(isPreviewBase ? { start: SEEDING_START_COMMAND } : {})" in source
-    assert "deploy: { startCommand:" not in source
-    assert "const isPreviewBase = ctx.isEnvironment('pr-preview-base-env');" in source
-    assert "isStaging" not in source
-    assert source.count("start: SEEDING_START_COMMAND") == 1
-    # Previews copy the base's variables, including the seed link.
-    assert "if (isPreviewBase) {" in source
-    assert "env.SEED_ARCHIVE_URL = preserve();" in source
+    assert (REPO_ROOT / ".railway" / "railway.ts").is_file()
 
 
 def _railway_iac_start_command() -> str:

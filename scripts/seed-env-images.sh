@@ -11,8 +11,9 @@ Usage:
   scripts/seed-env-images.sh [options] --from-archive <environment-id-or-name>
 
 Copies a local folder (default: test_data/images) into the environment's image
-volume. Files are added and same-named files are overwritten; nothing is
-deleted. Production is refused.
+volume, not a bucket. This is a one-off copy, not a template for future PRs.
+Same-named files are overwritten; nothing is deleted. Production is refused.
+For automatic seeding, use scripts/seed_images.py push (see .railway/README.md).
 
 With --from-archive nothing is sent from this machine: the environment
 downloads its seed archive again (see scripts/seed_images.py). Files that
@@ -149,7 +150,7 @@ if [[ ! -d "$SOURCE" ]]; then
     exit 1
 fi
 
-local_count=$(find "$SOURCE" -type f ! -path '*/lost+found/*' | wc -l)
+local_count=$(find "$SOURCE" -type f ! -path '*/lost+found/*' | wc -l | tr -d '[:space:]')
 echo "Sending $local_count files from $SOURCE to $REMOTE_DIR in $ENVIRONMENT"
 
 # base64 keeps the archive intact whatever the ssh channel does to bytes.

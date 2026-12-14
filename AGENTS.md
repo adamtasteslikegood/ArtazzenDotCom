@@ -323,33 +323,9 @@ Railway supports multiple environments tied to branches. Each environment has it
 - **Volume**: persistent storage mounted at `/data/images` (`IMAGES_DIR=/data/images`)
 - **Variables**: `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `MY_OPENAI_API_KEY`, and other production secrets set in Railway dashboard
 
-### PR Deploy Previews (planned)
+### PR Deploy Previews
 
-Railway can spin up isolated environments for each pull request, giving reviewers a live preview before merging.
-
-**What PR previews provide:**
-
-- Temporary environment created automatically when a PR is opened
-- Own service instance with the PR's code deployed
-- Isolated variables (can inherit from production or use test values)
-- Unique preview URL for each PR
-- Auto-teardown when the PR is merged or closed
-
-**Setup steps (after initial PRs are merged):**
-
-1. Enable "PR Deploy Previews" in the Railway service settings
-2. Connect the GitHub repo if not already linked
-3. Configure environment variables for preview environments (use test API keys, separate admin credentials)
-4. Decide on volume strategy — previews can share a read-only volume snapshot or use ephemeral storage
-5. Set a base environment to inherit variables from
-
-**Considerations for this project:**
-
-- Preview environments will need their own `ADMIN_PASSWORD` (set a shared test password in Railway's PR environment config)
-- `IMAGES_DIR` is inherited from the base environment (`/data/images`). Each preview gets its own volume, which starts empty: the repository holds no artwork. See [Seeding preview images](#seeding-preview-images)
-- `IMPORT_ROOT` limits admin filesystem imports to one approved staging directory; keep the default ephemeral `imports/` directory or set an explicit preview path
-- `MY_OPENAI_API_KEY` — use a separate key with lower rate limits for previews, or leave unset to disable AI features in previews
-- Preview URLs are temporary — don't use them for anything persistent
+Configure `pr-preview-base-env` as the PR base **after** removing credentials that PR code must not inherit. Each new preview gets its own service, URL and empty image volume at `/data/images`. Do not copy production secrets or artwork. Follow the [preview setup and verification runbook](.railway/README.md) before merging the IaC migration.
 
 ### Environment Variable Matrix
 
@@ -359,7 +335,7 @@ Railway can spin up isolated environments for each pull request, giving reviewer
 | `IMPORT_ROOT`                 | `/data/images/imports` or another approved staging directory | unset (uses `imports/`)     |
 | `ADMIN_USERNAME`              | `admin`                                                      | `admin`                     |
 | `ADMIN_PASSWORD`              | production secret                                            | shared test password        |
-| `MY_OPENAI_API_KEY`           | production key                                               | test key or unset           |
+| `MY_OPENAI_API_KEY`           | production key                                               | unset                       |
 | `OPENAI_IMAGE_METADATA_MODEL` | `gpt-6-luna`                                                 | `gpt-6-luna`                |
 | `MAX_UPLOAD_SIZE_MB`          | `50`                                                         | `50`                        |
 | `CLOUDFLARE_API_TOKEN`        | Cache Purge token                                            | unset (no purge)            |
@@ -367,13 +343,13 @@ Railway can spin up isolated environments for each pull request, giving reviewer
 | `FIRE_OPAL_PAYLINK_URL`       | GoDaddy/PayPal pay link                                      | unset or same link          |
 | `SUPPORT_LINKS`               | sponsorship links                                            | unset or same links         |
 | `JOIN_FEATURE_IMAGE`          | file name of an approved image                               | unset (first artwork)       |
-| `SEED_ARCHIVE_URL`            | unset                                                        | inherited from base env     |
+| `SEED_ARCHIVE_URL`            | unset                                                        | from `pr-preview-base-env`  |
 | `SEED_S3_*`                   | unset                                                        | unset (never on Railway)    |
 | `PORT`                        | set by Railway                                               | set by Railway              |
 
 ### Seeding preview images
 
-A new preview's image volume is empty. Two ways to fill it:
+The [operator runbook](.railway/README.md) lists the credentials, commands and verification steps. The `staging-dev` **bucket** stores the archive; the `pr-preview-base-env` **gallery service** holds only its read-only link. Neither service's image volume supplies the files.
 
 **Automatically, from a seed archive.** Pull-request environments are copies
 of `pr-preview-base-env`, a base environment kept only for that, and
@@ -421,19 +397,7 @@ do not get those credentials. They get a presigned link:
   pull-request override, which is why the start command lives on
   `pr-preview-base-env`. Steps are in `.railway/README.md`.
 
-Upload or refresh the archive from a machine that has the local seed set
-(`test_data/images`, never committed). This is the only place the bucket's
-keys are used. Export them in that shell, from the Credentials tab of the
-`staging-dev` bucket: `SEED_S3_ENDPOINT`, `SEED_S3_BUCKET` (the S3 name, not
-the display name), `SEED_S3_ACCESS_KEY_ID` and `SEED_S3_SECRET_ACCESS_KEY`.
-`push` and `link` need `boto3`, which the app does not install.
-
-```bash
-pip install boto3
-python scripts/seed_images.py push test_data/images --dry-run
-python scripts/seed_images.py push test_data/images   # prints the link
-python scripts/seed_images.py link                    # a new link, no upload
-```
+Use `python scripts/seed_images.py push SOURCE --dry-run` on the trusted upload machine to check the file list. Only `push` replaces the bucket object. Use `link` to renew access without uploading. Never use private originals or secrets in a seed folder.
 
 **By hand, over `railway ssh`.** `scripts/seed-env-images.sh <environment>`
 sends a local folder to the environment's volume and overwrites same-named
@@ -704,7 +668,7 @@ Images are always served from `/images` (`media.PublicImageFiles`), with or with
 
 ### PR environment images
 
-A PR environment's volume starts empty; the repository holds no artwork. PR environments are copies of `pr-preview-base-env`, and `.railway/railway.ts` gives that base (only) the start command `python scripts/seed_images.py start` (with a Procfile fallback for branches without the script). In a PR environment that command downloads the seed archive behind the read-only link in `SEED_ARCHIVE_URL` and unpacks it into `IMAGES_DIR` (never overwriting a file already on the volume, never in production) and then runs the `Procfile` web command. In the base itself the seeder copies nothing, since only `<name>-pr-<n>` environments are seeded; `staging-dev` and production start from the `Procfile` directly. Railway reads `.railway/` only when `railway config apply` is run (see `.railway/README.md`). `scripts/seed-env-images.sh` fills a volume by hand over `railway ssh`. Environments never hold the bucket's keys (`SEED_S3_*`): only `seed_images.py push` and `link` use them, on a trusted machine. Setup is in `BRANCHING_STRATEGY.md` under "Seeding preview images".
+A PR environment's volume starts empty; the repository holds no artwork. PR environments are copies of `pr-preview-base-env`, and `.railway/railway.ts` gives that base (only) the start command `python scripts/seed_images.py start` (with a Procfile fallback for branches without the script). In a PR environment that command downloads the seed archive behind the read-only link in `SEED_ARCHIVE_URL` and unpacks it into `IMAGES_DIR` (never overwriting a file already on the volume, never in production) and then runs the `Procfile` web command. In the base itself the seeder copies nothing, since only `<name>-pr-<n>` environments are seeded; `staging-dev` and production start from the `Procfile` directly. Railway reads `.railway/` only when `railway config apply` is run (see `.railway/README.md`). `scripts/seed-env-images.sh` fills a volume by hand over `railway ssh`. Only `seed_images.py push` and `link` use the `staging-dev` bucket's keys (`SEED_S3_*`), on a trusted machine. Never put them on the preview base. Follow `.railway/README.md` for setup and verification.
 
 ### Cloudflare cache purge
 

@@ -10,8 +10,9 @@
   and `railway config apply` are run by hand. Apply it before the change that
   deletes `railway.json` is merged, or previews opened in between start
   without seeding. Steps and what the plan should show are in
-  `.railway/README.md`. `SEED_ARCHIVE_URL` was not set on
-  `pr-preview-base-env` on 2026-12-09, so previews seed nothing until it is.
+  `.railway/README.md`. Verify preview-only credentials and the unsealed
+  `SEED_ARCHIVE_URL` before selecting the new base. Require a new preview
+  with a nonzero seed count and the expected artwork before merging.
 
 - **Move originals to Cloudflare R2 or use Cloudflare Image Transformations.**
   Trigger: web egress from Railway above 10 GB/month after the image caching
