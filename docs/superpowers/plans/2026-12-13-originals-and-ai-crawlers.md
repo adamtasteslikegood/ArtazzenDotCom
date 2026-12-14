@@ -2,6 +2,8 @@
 
 > Status: **draft for review**. The decisions in [Decisions](#decisions) come first; no task starts until they are made.
 > Date: 2026-12-13 | Branch: `docs/originals-and-ai-crawler-plan` | Evidence: `docs/investigations/2026-12-railway-memory.md` (PR #303)
+>
+> Update 2026-12-14: PR #308 (merged into `dev` at `159b903`, not yet released) ships Part A's delivery changes: A1, A3, A4, A5 and the first-frame stills of A2, built as suggested in decisions 1–4 and 10. Not in #308: the `derivatives --check` command (A2), `CONTENT_SIGNAL` (A6), the `purge-originals` command and the production cutover. Part B has not started. Everything below is the plan as written on 2026-12-13, so its Part A boxes are unticked and "Where things stand" describes production.
 
 **Goal:** The public site serves only resized copies of each artwork. Full-size originals are reachable only through the authenticated admin. Cloudflare's AI-crawler controls then enforce what `robots.txt` already declares.
 
@@ -34,7 +36,7 @@ Sizes: derivatives are 480, 1600 and 2560 px WebP. The 2560 px copy is built onl
 | ---------------------------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | Managed `robots.txt` (`is_robots_txt_managed`) | on                                      | Prepends `Content-Signal: search=yes,ai-train=no,use=reference` and `Disallow: /` for about 30 training crawlers |
 | AI training (`ai_training`)                    | `disallow`                              | `robots.txt` only. A crawler that ignores it is not stopped                                                      |
-| Block AI bots (`ai_bots_protection`)           | `disabled`                              | The enforcing toggle is off                                                                                      |
+| Block AI bots (`ai_bots_protection`)           | `disabled`                              | The older single rule for all AI scrapers and crawlers is off                                                    |
 | AI search (`ai_search`)                        | `disabled`                              | No `robots.txt` policy for AI search bots, so no `ai-input` signal is sent                                       |
 | AI assistants and agents (`ai_user`)           | `only_on_ad_pages`                      | The site shows no ads, so in effect not blocked                                                                  |
 | Personal AI agents (`ai_agents`)               | all `disabled`                          | Not blocked                                                                                                      |
@@ -102,12 +104,13 @@ Part A is an implementation PR to `dev`. Prepare C2 monitoring before cutover; P
 
 ### Part B — Cloudflare enforces the policy (dashboard or API, no code)
 
-- [ ] **B1. AI Crawl Control.** Apply decision 6: `ai_bots_protection=block` (training), `ai_search` and `ai_user` allowed, `ai_agents` unchanged. Record the before and after values in this file.
+- [ ] **B1. AI Crawler and Agent access policies.** Apply decision 6 through the per-behaviour fields of `PUT /zones/{zone_id}/bot_management` (dashboard: Security > Settings > Bot traffic): `ai_training=block` (now `disallow`), `ai_search=disabled` (the API value for Allow, unchanged), `ai_user=disabled` (Allow, now `only_on_ad_pages`), `ai_agents` unchanged. Leave `ai_bots_protection=disabled`: it is the older single rule for all AI scrapers and crawlers, not a training-only switch. `GET` the configuration before and after, and record those five values and `bot_preference_sync_enabled` in this file.
+  - Cloudflare applies a Training action to mixed-purpose crawlers too (those used for both Search and Training), so `block` can stop a crawler that also feeds AI search. Its documented alternative, `disallow` with Bot Preference Sync on, blocks training crawlers at the edge and exempts the mixed-purpose ones. Check the crawlers this zone sees against decisions 6 and 7 before applying.
 - [ ] **B2. Content signals.** Compare the managed `robots.txt` block with the configured origin line and headers. Match decision 5; if the managed block cannot express it, resolve the policy difference before rollout rather than publishing conflicting directives.
 - [ ] **B3. One custom rule for stragglers.** If logs after A5 still show non-verified bots requesting `/images/` paths outside `.derived/`, block that pattern (`not cf.client.bot and starts_with(http.request.uri.path, "/images/") and not http.request.uri.path contains "/.derived/"`). Skip it if the 404s are rare.
 - [ ] **B4. Check caching.** Confirm `cf-cache-status: HIT` on versioned `/.derived/` URLs. JPEG and WebP are cached by default, and the app already sends `immutable`, so no Cache Rule should be needed. Add one only if this check fails.
 
-Verification: use `curl -A GPTBot https://artazzen.com/` only to probe the Free-plan user-agent block. A spoofed Googlebot is not a verified crawler. Use Search Console live inspection to check fetchability and Cloudflare logs to confirm a genuine verified Googlebot fetch (200). Record timestamps, paths, verification status, rule/action and response for that allow and a blocked AI crawler. Distinguish B1 from Bot Fight Mode challenges; don't exempt clients by user agent.
+Verification: use `curl -A GPTBot https://artazzen.com/` only to probe the Free-plan user-agent block. A spoofed Googlebot is not a verified crawler. Use Search Console live inspection to check fetchability and Cloudflare logs to confirm a genuine verified Googlebot fetch (200). Record timestamps, paths, verification status, rule/action and response for that allow, for one allowed AI Search or Agent request and for one blocked Training crawler. Distinguish B1 from Bot Fight Mode challenges; don't exempt clients by user agent.
 
 ### Part C — measure
 
