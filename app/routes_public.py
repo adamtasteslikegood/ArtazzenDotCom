@@ -92,10 +92,7 @@ def sitemap_xml():
     for item in sidecars.get_artwork_files(status_filter="approved"):
         name = item.get("name", "")
         if isinstance(name, str) and name:
-            # The 1600 px WebP, not the original: crawlers that follow
-            # sitemap images fetch every one (the original until built).
-            # Its file dates the entry too, so <lastmod> moves when the
-            # listed image does.
+            # A missing derivative omits only the image, never the artwork page.
             image_url, image_changed = media.display_asset(name)
             add_url(
                 f"/artwork/{quote(name, safe='')}",
@@ -123,14 +120,17 @@ def _artwork_paths(name: str) -> list[Path]:
 
 
 def _latest_lastmod(paths: list[Path], changed: float | None = None) -> str | None:
-    """Format the newest available file mtime as sitemap UTC ISO-8601.
+    """Format the newest available file change as sitemap UTC ISO-8601.
 
     `changed` is one more timestamp to count: when the listed image changed.
     """
     mtimes = [] if changed is None else [changed]
     for path in paths:
         try:
-            mtimes.append(path.stat().st_mtime)
+            stat = path.stat()
+            # An imported replacement can preserve an older mtime. Keep the
+            # page date current even while its stale derivative is omitted.
+            mtimes.append(max(stat.st_mtime, stat.st_ctime))
         except OSError:
             continue
     if not mtimes:
@@ -220,9 +220,8 @@ def artwork_detail(request: Request, image_filename: str):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Artwork not found"
         )
-    # Social cards and JSON-LD keep the original: several link-preview
-    # crawlers do not read WebP.
-    image_url = media.public_url(filename)
+    urls = media.add_urls({}, filename)
+    social_url = urls["social_url"]
 
     artwork_data = {
         "title": metadata.get("title", "Artwork"),
@@ -232,8 +231,8 @@ def artwork_detail(request: Request, image_filename: str):
         "artist": metadata.get("artist", ""),
         "copyright": metadata.get("copyright", ""),
         "collection": metadata.get("collection", ""),
-        "image_url": image_url,
-        "display_url": media.derivative_url(filename, config.DISPLAY_WIDTH),
+        "image_url": media.largest_url(filename),
+        "display_url": urls["display_url"],
         "srcset": media.derivative_srcset(filename),
     }
 
@@ -294,7 +293,7 @@ def artwork_detail(request: Request, image_filename: str):
         title=f"{artwork_data['title']} — Artazzen",
         description=artwork_data["description"]
         or f"View {artwork_data['title']} in the Artazzen gallery.",
-        image_url=image_url,
+        image_url=social_url,
         page_type="article",
         breadcrumbs=crumbs,
         structured_data={
@@ -302,7 +301,7 @@ def artwork_detail(request: Request, image_filename: str):
             "@type": "VisualArtwork",
             "name": artwork_data["title"],
             "description": artwork_data["description"],
-            "image": seo.absolute_url(image_url),
+            **({"image": seo.absolute_url(social_url)} if social_url else {}),
             "url": seo.absolute_url(f"/artwork/{quote(filename)}"),
             **(
                 {"creator": {"@type": "Person", "name": artwork_data["artist"]}}
