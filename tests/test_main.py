@@ -5056,6 +5056,25 @@ def test_more_tags_than_one_request_holds_wait_for_the_next(monkeypatch):
     assert [len(kwargs["json"]["tags"]) for _, kwargs in calls][1:] == [5]
 
 
+def test_shutdown_drains_every_queued_batch_until_one_fails(monkeypatch):
+    import httpx
+
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    for number in range(2 * media.PURGE_BATCH + 5):
+        media.purge_public(f"{number}.jpg")
+    media.flush_purges(drain=True)
+    assert [len(kwargs["json"]["tags"]) for _, kwargs in calls] == [100, 100, 5]
+    assert len(timers) == 1  # nothing is left to a timer that dies with the process
+
+    failed = []
+    _configure_purge(monkeypatch, failed, error=httpx.ConnectError("down"))
+    for number in range(2 * media.PURGE_BATCH):
+        media.purge_public(f"{number}.jpg")
+    media.flush_purges(drain=True)
+    assert len(failed) == 1  # one timeout at most, however much is queued
+
+
 def test_page_purge_does_nothing_without_cloudflare(monkeypatch):
     calls = []
     timers = _configure_purge(monkeypatch, calls)

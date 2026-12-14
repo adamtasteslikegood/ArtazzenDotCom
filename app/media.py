@@ -653,36 +653,51 @@ def _queue_purge(tag: str, what: str) -> None:
             _arm_purge()
 
 
-def flush_purges() -> None:
-    """Send the queued purges to Cloudflare now, in one request.
-
-    Never raises: the change that queued a purge has already succeeded. Runs
-    on the purge timer, and at shutdown so a queued purge is not lost.
-    """
+def _take_purge_batch(*, rearm: bool) -> dict[str, str]:
+    """Claim the next request's tags; with `rearm`, schedule the rest."""
     global _purge_timer, _purge_sent_at
     with _purge_lock:
         if _purge_timer is not None:
             _purge_timer.cancel()
             _purge_timer = None
+        if not purge_configured():
+            return {}
         batch = {
             tag: _purge_pending.pop(tag) for tag in sorted(_purge_pending)[:PURGE_BATCH]
         }
-        if not batch or not purge_configured():
-            return
-        _purge_sent_at = time.monotonic()
-        if _purge_pending:
+        if batch:
+            _purge_sent_at = time.monotonic()
+        if rearm and _purge_pending:
             _arm_purge()
-    try:
-        response = httpx.post(
-            "https://api.cloudflare.com/client/v4/zones/"
-            f"{config.CLOUDFLARE_ZONE_ID}/purge_cache",
-            headers={"Authorization": f"Bearer {config.CLOUDFLARE_API_TOKEN}"},
-            json={"tags": list(batch)},
-            timeout=10.0,
-        )
-        response.raise_for_status()
-    except httpx.HTTPError as exc:
-        logger.warning("CDN purge failed for %s: %s", ", ".join(batch.values()), exc)
+        return batch
+
+
+def flush_purges(*, drain: bool = False) -> None:
+    """Send queued purges to Cloudflare now: one request, or all with `drain`.
+
+    Never raises: the change that queued a purge has already succeeded. The
+    purge timer sends one request and schedules the rest an interval later.
+    Shutdown drains instead, back to back, because a timer would die with the
+    process; it stops at the first failed request so an unreachable Cloudflare
+    costs one timeout, not one per request.
+    """
+    while batch := _take_purge_batch(rearm=not drain):
+        try:
+            response = httpx.post(
+                "https://api.cloudflare.com/client/v4/zones/"
+                f"{config.CLOUDFLARE_ZONE_ID}/purge_cache",
+                headers={"Authorization": f"Bearer {config.CLOUDFLARE_API_TOKEN}"},
+                json={"tags": list(batch)},
+                timeout=10.0,
+            )
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "CDN purge failed for %s: %s", ", ".join(batch.values()), exc
+            )
+            return
+        if not drain:
+            return
 
 
 def purge_public(filename: str) -> None:
