@@ -632,6 +632,7 @@ def purge_configured() -> bool:
 
 
 _purge_lock = threading.Lock()
+_purge_sending = threading.Lock()  # one request at a time; shutdown waits its turn
 _purge_pending: dict[str, str] = {}  # cache tag -> what it is, for the log
 _purge_timer: threading.Timer | None = None
 _purge_sent_at = float("-inf")
@@ -678,26 +679,28 @@ def flush_purges(*, drain: bool = False) -> None:
     Never raises: the change that queued a purge has already succeeded. The
     purge timer sends one request and schedules the rest an interval later.
     Shutdown drains instead, back to back, because a timer would die with the
-    process; it stops at the first failed request so an unreachable Cloudflare
-    costs one timeout, not one per request.
+    process; it first waits for a request the timer is still sending, and stops
+    at the first failed request so an unreachable Cloudflare costs one timeout,
+    not one per request.
     """
-    while batch := _take_purge_batch(rearm=not drain):
-        try:
-            response = httpx.post(
-                "https://api.cloudflare.com/client/v4/zones/"
-                f"{config.CLOUDFLARE_ZONE_ID}/purge_cache",
-                headers={"Authorization": f"Bearer {config.CLOUDFLARE_API_TOKEN}"},
-                json={"tags": list(batch)},
-                timeout=10.0,
-            )
-            response.raise_for_status()
-        except httpx.HTTPError as exc:
-            logger.warning(
-                "CDN purge failed for %s: %s", ", ".join(batch.values()), exc
-            )
-            return
-        if not drain:
-            return
+    with _purge_sending:
+        while batch := _take_purge_batch(rearm=not drain):
+            try:
+                response = httpx.post(
+                    "https://api.cloudflare.com/client/v4/zones/"
+                    f"{config.CLOUDFLARE_ZONE_ID}/purge_cache",
+                    headers={"Authorization": f"Bearer {config.CLOUDFLARE_API_TOKEN}"},
+                    json={"tags": list(batch)},
+                    timeout=10.0,
+                )
+                response.raise_for_status()
+            except httpx.HTTPError as exc:
+                logger.warning(
+                    "CDN purge failed for %s: %s", ", ".join(batch.values()), exc
+                )
+                return
+            if not drain:
+                return
 
 
 def purge_public(filename: str) -> None:

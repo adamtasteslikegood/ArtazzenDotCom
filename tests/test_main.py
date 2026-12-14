@@ -5075,6 +5075,38 @@ def test_shutdown_drains_every_queued_batch_until_one_fails(monkeypatch):
     assert len(failed) == 1  # one timeout at most, however much is queued
 
 
+def test_shutdown_waits_for_a_purge_the_timer_is_still_sending(monkeypatch):
+    import httpx
+
+    calls = []
+    _configure_purge(monkeypatch, calls)
+    sending, finish = threading.Event(), threading.Event()
+
+    def slow_post(url, **kwargs):
+        calls.append(kwargs["json"]["tags"])
+        sending.set()
+        assert finish.wait(5)
+        return httpx.Response(200, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(media.httpx, "post", slow_post)
+    media.purge_public("a.jpg")
+    timer = threading.Thread(target=media.flush_purges)
+    timer.start()
+    assert sending.wait(5)
+
+    media.purge_pages()
+    shutdown = threading.Thread(target=media.flush_purges, kwargs={"drain": True})
+    shutdown.start()
+    shutdown.join(0.2)
+    assert shutdown.is_alive() and len(calls) == 1  # no second request yet
+
+    finish.set()
+    timer.join(5)
+    shutdown.join(5)
+    assert not shutdown.is_alive()
+    assert calls == [[media.cache_tag("a.jpg")], [media.PAGES_TAG]]
+
+
 def test_page_purge_does_nothing_without_cloudflare(monkeypatch):
     calls = []
     timers = _configure_purge(monkeypatch, calls)
