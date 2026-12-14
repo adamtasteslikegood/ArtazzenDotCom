@@ -5107,6 +5107,30 @@ def test_shutdown_waits_for_a_purge_the_timer_is_still_sending(monkeypatch):
     assert calls == [[media.cache_tag("a.jpg")], [media.PAGES_TAG]]
 
 
+def test_a_command_sends_its_queued_purges_when_it_exits(tmp_path):
+    import subprocess
+    import sys
+
+    sent = tmp_path / "sent"
+    code = """
+import sys, httpx
+from app import config, media
+config.CLOUDFLARE_API_TOKEN = config.CLOUDFLARE_ZONE_ID = "x"
+def post(url, **kwargs):
+    open(sys.argv[1], "w").write(",".join(kwargs["json"]["tags"]))
+    return httpx.Response(200, request=httpx.Request("POST", url))
+media.httpx.post = post
+media.purge_pages()
+"""
+    subprocess.run(
+        [sys.executable, "-c", code, str(sent)],
+        cwd=Path(__file__).parent.parent,
+        check=True,
+        timeout=30,
+    )
+    assert sent.read_text() == media.PAGES_TAG
+
+
 def test_page_purge_does_nothing_without_cloudflare(monkeypatch):
     calls = []
     timers = _configure_purge(monkeypatch, calls)

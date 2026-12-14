@@ -1,5 +1,6 @@
 """Public image URLs, cache headers, artwork derivatives, and CDN purge."""
 
+import atexit
 import hashlib
 import logging
 import os
@@ -701,6 +702,10 @@ def flush_purges(*, drain: bool = False) -> None:
                 return
             if not drain:
                 return
+
+
+# A command that changes a registry exits before the daemon timer fires.
+atexit.register(flush_purges, drain=True)
 
 
 def purge_public(filename: str) -> None:
