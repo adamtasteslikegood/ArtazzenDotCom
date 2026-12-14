@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Public artwork URLs now default to derivatives only, including zoom, social previews and sitemap images. If the 1600 px WebP is missing or stale, the sitemap keeps the artwork page but omits the image instead of linking to the original. Before production rollout, verify backfill and purge previously cached originals as described in `Readme.md`.
+
 ## [0.6.1] - 2026-12-13
 
 ### Changed
