@@ -45,9 +45,11 @@ export default defineRailway((ctx) => {
     // "Seeding preview images"). Set it on pr-preview-base-env, unsealed,
     // before the first plan; previews copy it. Never set it in production.
     env.SEED_ARCHIVE_URL = preserve();
+    // Trusted PRs only: the base must hold its own revocable preview key,
+    // never a reference to the staging or production key.
+    env.MY_OPENAI_API_KEY = preserve();
   } else {
-    // Only existing non-preview services use these settings. PR code must
-    // never inherit bucket credentials or paid API keys from the base.
+    // Keep bucket credentials and the generic OpenAI key out of previews.
     env.AWS_ACCESS_KEY_ID = preserve();
     env.AWS_DEFAULT_REGION = preserve();
     env.AWS_ENDPOINT_URL = preserve();

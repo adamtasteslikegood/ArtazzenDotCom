@@ -22,10 +22,12 @@ for (const name of ['pr-preview-base-env', 'staging-dev', 'production']) {
     if (name === 'pr-preview-base-env') {
       assert.match(gallery.deploy.startCommand, /python scripts\/seed_images\.py start/);
       assert.equal(vars.SEED_ARCHIVE_URL.type, 'preserve');
+      assert.equal(vars.MY_OPENAI_API_KEY.type, 'preserve');
+      assert.equal(vars.OPENAI_API_KEY, undefined);
       assert.deepEqual(Object.keys(vars).sort(), [
         'ADMIN_PASSWORD', 'ADMIN_USERNAME', 'AI_METADATA_ENABLED', 'IMAGES_DIR',
-        'OPENAI_IMAGE_METADATA_MAX_TOKENS', 'OPENAI_IMAGE_METADATA_TEMPERATURE',
-        'OPENAI_TIMEOUT_SECONDS', 'SEED_ARCHIVE_URL',
+        'MY_OPENAI_API_KEY', 'OPENAI_IMAGE_METADATA_MAX_TOKENS',
+        'OPENAI_IMAGE_METADATA_TEMPERATURE', 'OPENAI_TIMEOUT_SECONDS', 'SEED_ARCHIVE_URL',
       ]);
     } else {
       assert.equal(gallery.deploy?.startCommand, undefined);

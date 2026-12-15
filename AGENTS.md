@@ -335,7 +335,7 @@ Configure `pr-preview-base-env` as the PR base **after** removing credentials th
 | `IMPORT_ROOT`                 | `/data/images/imports` or another approved staging directory | unset (uses `imports/`)     |
 | `ADMIN_USERNAME`              | `admin`                                                      | `admin`                     |
 | `ADMIN_PASSWORD`              | production secret                                            | shared test password        |
-| `MY_OPENAI_API_KEY`           | production key                                               | unset                       |
+| `MY_OPENAI_API_KEY`           | production key                                               | preview-only key or unset   |
 | `OPENAI_IMAGE_METADATA_MODEL` | `gpt-6-luna`                                                 | `gpt-6-luna`                |
 | `MAX_UPLOAD_SIZE_MB`          | `50`                                                         | `50`                        |
 | `CLOUDFLARE_API_TOKEN`        | Cache Purge token                                            | unset (no purge)            |

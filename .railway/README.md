@@ -17,16 +17,21 @@ Do not populate a base volume, copy production artwork, or attach a bucket to th
 
 In **ArtazZen.com → pr-preview-base-env → ArtazzenDotCom → Variables** check the following. Branch code can read inherited values. Check shared references as well as literal values.
 
-| Setting                                                                                                  | Preview base                                     | Production                                            |
-| -------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------- |
-| `IMAGES_DIR`                                                                                             | `/data/images`, matching the volume mount        | `/data/images`, existing production volume            |
-| `ADMIN_USERNAME`, `ADMIN_PASSWORD`                                                                       | `admin` and a unique preview-only password       | Keep separate production credentials                  |
-| `AI_METADATA_ENABLED`                                                                                    | `false`                                          | Keep current policy                                   |
-| `SEED_ARCHIVE_URL`                                                                                       | Unsealed link from step 2                        | **Unset**                                             |
-| `SEED_S3_*`                                                                                              | **Unset**                                        | **Unset**                                             |
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`, `AWS_ENDPOINT_URL`, `S3_BUCKET_NAME` | Remove from the gallery service                  | Leave existing settings alone; not needed for seeding |
-| `MY_OPENAI_API_KEY`, `OPENAI_API_KEY`                                                                    | Remove both; no legacy `My_OpenAI_APIKey` either | Keep existing production AI settings                  |
-| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID`, `UPSCALER_URL`                                             | Unset                                            | Keep existing production settings                     |
+| Setting                                                                                                  | Preview base                               | Production                                            |
+| -------------------------------------------------------------------------------------------------------- | ------------------------------------------ | ----------------------------------------------------- |
+| `IMAGES_DIR`                                                                                             | `/data/images`, matching the volume mount  | `/data/images`, existing production volume            |
+| `ADMIN_USERNAME`, `ADMIN_PASSWORD`                                                                       | `admin` and a unique preview-only password | Keep separate production credentials                  |
+| `AI_METADATA_ENABLED`                                                                                    | `true` for AI tests, `false` otherwise     | Keep current policy                                   |
+| `SEED_ARCHIVE_URL`                                                                                       | Unsealed link from step 2                  | **Unset**                                             |
+| `SEED_S3_*`                                                                                              | **Unset**                                  | **Unset**                                             |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`, `AWS_ENDPOINT_URL`, `S3_BUCKET_NAME` | Remove from the gallery service            | Leave existing settings alone; not needed for seeding |
+| `MY_OPENAI_API_KEY`                                                                                      | Dedicated preview key only, or unset       | Keep existing production AI settings                  |
+| `OPENAI_API_KEY`, `My_OpenAI_APIKey`                                                                     | Unset                                      | Leave existing settings alone                         |
+| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID`, `UPSCALER_URL`                                             | Unset                                      | Keep existing production settings                     |
+
+**AI testing:** Only give the base an unsealed `MY_OPENAI_API_KEY` if every PR that inherits it is trusted. Use a dedicated key such as `artazzen_pr_preview`, separate from `artazzen_dev` and production. Restrict permissions and use a separate OpenAI project for independent usage and rate limits. If untrusted branches can run, leave the base key unset and add it only to a trusted preview. Never share the key in a PR or log.
+
+`AI_METADATA_ENABLED` is an app default, not access control. Saved admin settings override defaults, and branch code can use an inherited key directly. Revoke the key in OpenAI to cut off access across existing previews. `OPENAI_IMAGE_METADATA_TEMPERATURE` is optional (default `0.6`, omitted for reasoning models).
 
 No production changes are required. Non-secret AI tuning settings can stay. Leave `PORT` to Railway. Never put bucket credentials on the gallery to seed it. Check existing previews separately: switching the base does not scrub old environments. If a production key reached PR code, rotate it at the provider and update the legitimate consumers.
 
@@ -89,7 +94,7 @@ Only after approval, run `railway config apply` against that same base. Read bac
 
 Select `pr-preview-base-env` as the project's PR environment base **after** checking credentials and the applied command. Open a fresh trusted PR containing the migration (no root `railway.json` override). An old PR redeploy does not prove new inheritance.
 
-- Check its own `/data/images` mount, inherited start command, unsealed link and absence of sensitive key names. Never print the URL.
+- Verify its own `/data/images` mount, inherited start command and unsealed seed link. Check for no AWS credentials, Cloudflare tokens or generic `OPENAI_API_KEY`. If AI is enabled, verify one test request appears under the preview key in OpenAI usage. Never print keys or the URL.
 - Require `Seeded /data/images: N files copied, ...` with `N > 0` on the first start and an expected approved artwork in the gallery. A green deploy alone proves nothing: failed or skipped seeding still starts the app. A 403 can mean an expired link.
 - Redeploy that preview: existing files should be skipped. Images without sidecars are not restored. Empty app-created registries may be replaced only on a volume without artwork.
 
