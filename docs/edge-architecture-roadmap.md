@@ -155,19 +155,22 @@ Railway sleeps a service after about 10 minutes without outbound traffic.
 
 ## Alternatives, and the recommendation
 
-**Recommended: publish on approve, and skip the database for now.** Finish step 0
-and measure for a week. Then do ideas B and C in place of steps 1 to 3: FastAPI
-renders each public page when a work is approved or edited, and writes the HTML,
-the images and the sidecar JSON to one bucket. A Worker of about fifty lines
-sends public addresses to the bucket and `/admin` to Railway. The end state
-matches step 3 with one set of templates and no data migration. Add SQLite later,
-when a feature such as search needs queries.
+**Recommended: publish a complete public snapshot on every public-state
+change, and skip the database for now.** Finish step 0 and measure for a week.
+Then do ideas B and C in place of steps 1 to 3. After an approve, public edit,
+unapprove, hide, delete, or collection or series change, FastAPI renders or
+removes every affected page and public preview. It uploads versioned HTML and
+previews, private sidecar JSON and one catalog to a private bucket, then publishes
+an approved-key manifest last. The Worker serves only keys in that manifest and
+sends `/admin` to Railway; a failed publish leaves the previous complete
+manifest active. The end state matches step 3 with one set of templates and no
+data migration. Add SQLite later, when a feature such as search needs queries.
 
 | Idea                            | What it is                                                                         | The catch                                                                                                                                      | Verdict                                |
 | ------------------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
 | A. Stop at step 0               | Cache rules, tiered cache, scanner block, page purge                               | Railway stays the single point of failure; cached pages cover short outages only                                                               | Do first, whatever comes next          |
-| B. Publish on approve           | Render pages with the existing templates at approval and store the HTML            | Each publish must re-render every page the change touches: the work, its collections, the home page, the sitemap                               | **Recommended**                        |
-| C. No database yet              | Sidecar JSON stays the source of truth and moves into the bucket beside the images | Listing works means reading many small objects, so publish one catalog file too; the registries' file lock has no bucket equivalent            | **Recommended, with B**                |
+| B. Publish public snapshots    | Render or remove affected pages and public assets after every public-state change  | Upload versioned outputs, then swap the approved-key manifest last; unapprove, hide and delete must remove routes and previews                 | **Recommended**                        |
+| C. No database yet              | Sidecar JSON stays the source of truth in the private bucket beside the images     | Publish one catalog plus the public-key manifest; the Worker must never serve private objects, and bucket writes have no registry file lock    | **Recommended, with B**                |
 | D. SQLite that Python can reach | A hosted SQLite such as Turso, or a file copied to the bucket by Litestream        | One more vendor, or a restore on every wake; a Worker cannot query either as cheaply as D1                                                     | Prefer over D1 if the app stays Python |
 | E. Let Cloudflare resize        | Store originals only; Image Transformations makes each size on first request       | Billed per unique size past an allowance; originals must be readable by Cloudflare yet closed to visitors. `TODOS.md` lists it as decision D7  | Cost it before step 2                  |
 | F. All of it on Cloudflare      | Run the Python app as a Python Worker or a container                               | Pillow, AI calls that run for minutes and background intake each need proving inside Worker limits; leaves the upscaler behind                 | Not now                                |
