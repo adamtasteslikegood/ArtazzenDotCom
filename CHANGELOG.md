@@ -31,6 +31,7 @@ All notable changes to this project will be documented in this file.
 ### Security
 
 - The gallery no longer serves FastAPI's generated API schema and docs pages. `/openapi.json`, `/docs` and `/redoc` now answer 404. The schema was public and listed every route, including those under `/admin`; the admin routes themselves were always behind the password.
+- The upscaler service no longer serves its API schema either. Its `/openapi.json` was public and listed its import and job routes, which were always behind the password; its docs pages were already off.
 
 ## [0.6.1] - 2026-12-13
 
