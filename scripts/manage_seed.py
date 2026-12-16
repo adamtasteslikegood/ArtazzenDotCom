@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from jsonschema import ValidationError, validate
-from PIL import Image
+from PIL import Image, ImageSequence
 
 from scripts import seed_images as seed
 
@@ -105,10 +105,14 @@ def validate_seed(folder: Path) -> list[Path]:
         for f in files
         if len(f.parts) == 1
         and not f.name.startswith(".")
+        and f.name.strip() == f.name
+        and "\\" not in f.name
+        and ".." not in f.name
         and f.suffix.lower() in seed.ARTWORK_SUFFIXES
     ]
     if not images:
         raise ValueError("No artwork to publish.")
+    image_names = {image.name for image in images}
     sidecars = {f.with_suffix(".json") for f in images}
     if len(sidecars) != len(images):
         raise ValueError("Two images share a sidecar.")
@@ -122,15 +126,30 @@ def validate_seed(folder: Path) -> list[Path]:
         if not path.exists():
             continue
         entries = read_json(path, f"{kind.title()}Registry.schema.json")[kind]
+        ids = [item["id"] for item in entries]
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"{registry}: duplicate id")
         if kind == "collections":
             collections = {item["id"]: item for item in entries}
         for item in entries:
             owner = item.get("parent") or item.get("collection")
             if owner and owner not in collections:
                 raise ValueError(f"{registry}: missing collection {owner}")
-            for name in [item.get("cover"), *item.get("images", [])]:
-                if name and Path(name) not in images:
+            cover = item.get("cover")
+            if cover and cover not in image_names:
+                raise ValueError(f"{registry}: missing image {cover}")
+            for name in item.get("images", []):
+                if not name or name not in image_names:
                     raise ValueError(f"{registry}: missing image {name}")
+
+    for collection in collections.values():
+        current = collection["id"]
+        seen = set()
+        while current:
+            if current in seen:
+                raise ValueError(f"Collection parent cycle involving {current}")
+            seen.add(current)
+            current = collections.get(current, {}).get("parent", "")
 
     for image in images:
         sidecar = image.with_suffix(".json")
@@ -143,11 +162,12 @@ def validate_seed(folder: Path) -> list[Path]:
             raise ValueError(f"{sidecar}: unknown collection")
         try:
             with Image.open(folder / image) as im:
-                im.load()
-                if im.getexif().get_ifd(34853):
-                    raise ValueError(
-                        f"Remove GPS metadata from {image} before publishing."
-                    )
+                for frame in ImageSequence.Iterator(im):
+                    frame.load()
+                    if frame.getexif().get_ifd(34853):
+                        raise ValueError(
+                            f"Remove GPS metadata from {image} before publishing."
+                        )
         except OSError:
             raise ValueError(f"Cannot decode image: {image}") from None
     print(f"{len(images)} approved artworks, {len(files)} files.", file=sys.stderr)
@@ -272,11 +292,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except Exception as exc:
         # SDK errors can contain signed URLs. Never print their text.
-        code = (
-            getattr(exc, "response", {})
-            .get("ResponseMetadata", {})
-            .get("HTTPStatusCode")
-        )
+        response = getattr(exc, "response", {})
+        if not isinstance(response, dict):
+            response = {}
+        code = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
         print(
             f"Seed failed: {type(exc).__name__} (HTTP {code or 'n/a'}).",
             file=sys.stderr,
