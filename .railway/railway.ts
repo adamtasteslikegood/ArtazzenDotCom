@@ -1,4 +1,11 @@
-import { defineRailway, preserve, project, service, volume, type VariableValue } from 'railway/iac';
+import {
+  defineRailway,
+  preserve,
+  project,
+  service,
+  volume,
+  type VariableValue,
+} from "railway/iac";
 
 // Railway Infrastructure as Code for the gallery service (replaces railway.json).
 // Railway never reads this file during a deploy: nothing here changes until
@@ -8,7 +15,7 @@ import { defineRailway, preserve, project, service, volume, type VariableValue }
 // This partial manages the gallery and its volume, not the upscaler or
 // buckets. Fields of a managed resource can still be removed by omission.
 // See https://docs.railway.com/infrastructure-as-code#multi-repo-projects
-export const partial = 'ArtazzenDotCom';
+export const partial = "ArtazzenDotCom";
 
 // Pull-request environments are copies of pr-preview-base-env, a base
 // environment kept only for that, so its start command is how previews seed
@@ -18,15 +25,17 @@ export const partial = 'ArtazzenDotCom';
 // existed starts from the Procfile line directly. staging-dev and production
 // keep no start command of their own and start from the Procfile.
 const SEEDING_START_COMMAND =
-  'sh -c \'if [ -f scripts/seed_images.py ]; then exec python scripts/seed_images.py start; ' +
+  "sh -c 'if [ -f scripts/seed_images.py ]; then exec python scripts/seed_images.py start; " +
   'else exec uvicorn main:app --host 0.0.0.0 --port "$PORT" --proxy-headers --forwarded-allow-ips="*"; fi\'';
 
 export default defineRailway((ctx) => {
-  const isProduction = ctx.isEnvironment('production');
-  const isPreviewBase = ctx.isEnvironment('pr-preview-base-env');
-  const isStaging = ctx.isEnvironment('staging-dev');
+  const isProduction = ctx.isEnvironment("production");
+  const isPreviewBase = ctx.isEnvironment("pr-preview-base-env");
+  const isStaging = ctx.isEnvironment("staging-dev");
   if (!isProduction && !isPreviewBase && !isStaging) {
-    throw new Error('Target production, staging-dev or pr-preview-base-env, not a PR.');
+    throw new Error(
+      "Target production, staging-dev or pr-preview-base-env, not a PR.",
+    );
   }
 
   // preserve() keeps a live value, not a default. In managed mode, omitting
@@ -66,19 +75,19 @@ export default defineRailway((ctx) => {
   // Omitting the attachment would detach the existing gallery volume.
   // Use its Railway name, not a bucket or an environment-specific ID.
   // Keep the live size and region explicit: omitting them plans a reset.
-  const images = volume('artazzendotcom-volume', {
-    region: 'us-east4-eqdc4a',
+  const images = volume("artazzendotcom-volume", {
+    region: "us-east4-eqdc4a",
     sizeMB: 5000,
   });
-  const gallery = service('ArtazzenDotCom', {
-    build: { builder: 'RAILPACK', buildEnvironment: 'V3' },
+  const gallery = service("ArtazzenDotCom", {
+    build: { builder: "RAILPACK", buildEnvironment: "V3" },
     tracing: { enabled: true },
-    volumeMounts: { '/data/images': images },
+    volumeMounts: { "/data/images": images },
     ...(isPreviewBase ? { start: SEEDING_START_COMMAND } : {}),
     env,
   });
 
-  return project('ArtazZen.com', {
+  return project("ArtazZen.com", {
     resources: [gallery, images],
   });
 });

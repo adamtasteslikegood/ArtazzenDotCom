@@ -98,7 +98,7 @@ jobs:
           node-version: 24
       - run: npm ci --prefix .railway --ignore-scripts
       - run: node --test .railway/railway.test.mjs
-      - run: npx --yes prettier --check "**/*.{md,yml,yaml,json}"
+      - run: npx --yes prettier --check "**/*.{md,yml,yaml,json,ts,mjs}"
 
   security:
     name: Security scan
