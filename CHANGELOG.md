@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Manage shared preview artwork from a trusted machine with `scripts/manage-seed.sh`. Publishing defaults to a dry run and rejects stale downloads.
 - Cloudflare can now cache public pages and the sitemap. The app sends them with `s-maxage` of 7 days (5 minutes when Cloudflare purge is not configured) and one shared cache tag, and purges that tag at startup and after every change to the catalog. Browsers still ask for a fresh page on every visit. Pages are cached only after a Cache Rule on the zone makes the public paths eligible; see "Cloudflare cache purge" in `CLAUDE.md`. Until then this affects only artwork pages whose address ends in an image extension, which Cloudflare already cached by default and never purged.
 
 ### Changed
