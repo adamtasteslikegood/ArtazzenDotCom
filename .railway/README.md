@@ -10,11 +10,18 @@ changes nothing in Railway. A change takes effect only when someone runs
 
 ## What the file manages
 
-| Setting                         | pr-preview-base-env            | staging-dev | production         |
-| ------------------------------- | ------------------------------ | ----------- | ------------------ |
-| Builder                         | Railpack, build environment V3 | same        | same               |
-| Start command                   | seeding start (below)          | Procfile    | Procfile           |
-| Variables (names, `preserve()`) | 14 shared + `SEED_ARCHIVE_URL` | 14 shared   | 14 shared + 3 more |
+| Setting                       | pr-preview-base-env            | staging-dev  | production       |
+| ----------------------------- | ------------------------------ | ------------ | ---------------- |
+| Builder                       | Railpack, build environment V3 | same         | same             |
+| Start command                 | seeding start (below)          | Procfile     | Procfile         |
+| Variable names (`preserve()`) | 7 common + `SEED_ARCHIVE_URL`  | 7 common + 7 | 7 common + 7 + 3 |
+
+Seven names are common to every environment. Staging-dev and production add
+the bucket keys (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+`AWS_DEFAULT_REGION`, `AWS_ENDPOINT_URL`, `S3_BUCKET_NAME`),
+`OPENAI_API_KEY` and `OPENAI_IMAGE_METADATA_TEMPERATURE`, 14 in all. These
+stay off `pr-preview-base-env` because every pull-request environment copies
+its variables and runs branch code with them.
 
 Production also declares `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID` and
 `UPSCALER_URL`. Values stay in Railway; `preserve()` only declares a name so
