@@ -129,18 +129,18 @@ The archive lives in the `staging-dev` environment's storage bucket. A bucket
 has no file path or mount: it is reached over HTTPS, with credentials. Previews
 do not get those credentials. They get a presigned link:
 
-| Variable           | Set on                        | Value                                |
-| ------------------ | ----------------------------- | ------------------------------------ |
-| `SEED_ARCHIVE_URL` | `pr-preview-base-env` service | the link printed by `push` or `link` |
+| Variable           | Set on                        | Value                           |
+| ------------------ | ----------------------------- | ------------------------------- |
+| `SEED_ARCHIVE_URL` | `pr-preview-base-env` service | the link from `push` or `renew` |
 
 - The link can read that one archive and nothing else. It cannot write, delete
   or list, so code running in a preview cannot change the seed. Anyone who has
   the link can download the archive until it expires.
 - **The link expires after at most 90 days** (Railway's limit). After that a
   preview logs `the seed link answered HTTP 403` and starts empty. Run
-  `python scripts/seed_images.py link` and update the variable.
+  `./scripts/manage-seed.sh renew | pbcopy` on macOS and update the variable.
 - Do not seal it. Sealed variables are not copied into PR environments.
-- Never set the bucket's keys (`SEED_S3_*`, below) on a Railway environment.
+- Never set the bucket's keys (`SEED_S3_*`) on a Railway environment.
   Railway has no read-only bucket keys, so those keys can overwrite the seed.
   The seeder warns when it finds them in an environment.
 - The seeder refuses to run when `RAILWAY_ENVIRONMENT_NAME` starts with `prod`
@@ -153,7 +153,7 @@ do not get those credentials. They get a presigned link:
   pull-request override, which is why the start command lives on
   `pr-preview-base-env`. Steps are in `.railway/README.md`.
 
-Use `python scripts/seed_images.py push SOURCE --dry-run` on the trusted upload machine to check the file list. Only `push` replaces the bucket object. Use `link` to renew access without uploading. Never use private originals or secrets in a seed folder.
+On a trusted workstation, follow [Managing PR preview artwork](Readme.md#managing-pr-preview-artwork): run `./scripts/manage-seed.sh download` before editing, review with `./scripts/manage-seed.sh publish`, then use `./scripts/manage-seed.sh publish --yes` to replace only the revision you downloaded. Reserve `seed_images.py push` for initial creation only: it overwrites without validation or a revision check. Never use private originals or secrets in a seed folder.
 
 **By hand, over `railway ssh`.** `scripts/seed-env-images.sh <environment>`
 sends a local folder to the environment's volume and overwrites same-named

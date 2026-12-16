@@ -26,7 +26,7 @@ export const partial = "ArtazzenDotCom";
 // keep no start command of their own and start from the Procfile.
 const SEEDING_START_COMMAND =
   "sh -c 'if [ -f scripts/seed_images.py ]; then exec python scripts/seed_images.py start; " +
-  'else exec uvicorn main:app --host 0.0.0.0 --port "$PORT" --proxy-headers --forwarded-allow-ips="*"; fi\'';
+  'else exec uvicorn main:app --host 0.0.0.0 --port "$PORT" --proxy-headers --forwarded-allow-ips="*" --no-access-log; fi\'';
 
 export default defineRailway((ctx) => {
   const isProduction = ctx.isEnvironment("production");

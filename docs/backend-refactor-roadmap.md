@@ -229,9 +229,10 @@ imports `storage` directly.
   legacy request and response shapes, including `{"detail": ...}` errors. The
   one intended difference is an added `Deprecation` response header; the
   phase 0 snapshots are updated to expect it in the same pull request.
-- Disable FastAPI's default `/openapi.json`, `/docs`, and `/redoc` endpoints.
-  Serve the schema and documentation through explicitly authenticated admin
-  routes; hand the generated client or spec file to the ArtazzenMobile repo.
+- FastAPI's default `/openapi.json`, `/docs`, and `/redoc` endpoints are
+  already disabled (`openapi_url=None` in `app/factory.py`, done ahead of this
+  phase). Serve the schema and documentation through explicitly authenticated
+  admin routes; hand the generated client or spec file to the ArtazzenMobile repo.
 
 Exit: every iOS call has a v1 equivalent covered by tests.
 

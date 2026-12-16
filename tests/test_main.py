@@ -481,6 +481,14 @@ def test_security_headers_on_root(client: TestClient):
     assert response.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
 
 
+@pytest.mark.parametrize(
+    "path", ["/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"]
+)
+def test_api_schema_and_docs_are_not_served(client: TestClient, path: str):
+    """The schema lists every admin route, so FastAPI's defaults stay off."""
+    assert client.get(path).status_code == 404
+
+
 # ---------------------------------------------------------------------------
 # Admin authentication
 # ---------------------------------------------------------------------------
@@ -1885,6 +1893,108 @@ def test_seed_start_pulls_only_in_pull_request_environments(monkeypatch):
     assert pulled == []
     seed.start({**ARCHIVE_ENV, "RAILWAY_ENVIRONMENT_NAME": "ArtazzenDotCom-pr-252"})
     assert pulled == ["ArtazzenDotCom-pr-252"]
+
+
+def _run_seed_images(*args, env, **streams):
+    """Run scripts/seed_images.py as its own process, as an environment does.
+
+    Under pytest the root logger already has handlers, so main() called here
+    would configure none of its own.
+    """
+    import subprocess
+    import sys
+
+    # Nothing the seeder reads may come from the shell that runs the tests,
+    # nor may its buffering: with PYTHONUNBUFFERED nothing waits in a buffer,
+    # and a start that fails to flush one would pass.
+    inherited = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith(("SEED_", "RAILWAY_", "PYTHON"))
+    }
+    return subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "seed_images.py"), *args],
+        check=True,
+        env={**inherited, **env},
+        text=True,
+        timeout=30,
+        **{"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **streams},
+    )
+
+
+def _preview_start_env(tmp_path, uvicorn_script):
+    """A PR environment with a bad seed link and a fake `uvicorn` on its PATH.
+
+    Its start logs one WARNING (the failed pull) and one INFO (the command).
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "uvicorn"
+    fake.write_text(f"#!/bin/sh\n{uvicorn_script}\n")
+    fake.chmod(0o755)
+    return {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "PORT": "8080",
+        "IMAGES_DIR": str(tmp_path / "images"),
+        "RAILWAY_ENVIRONMENT_NAME": "ArtazzenDotCom-pr-318",
+        # Not https: the pull fails before it requests anything.
+        "SEED_ARCHIVE_URL": "http://s3.example/seed.tar",
+    }
+
+
+def test_seed_start_logs_info_to_stdout_and_warnings_to_stderr(tmp_path):
+    # Railway marks every stderr line as an error, so a start's routine lines
+    # belong on stdout.
+    result = _run_seed_images("start", env=_preview_start_env(tmp_path, "echo the app"))
+    web_command = _seed_module().procfile_web_command()
+    assert result.stdout == f"INFO:seed_images:Starting: {web_command}\nthe app\n"
+    assert (
+        "WARNING:seed_images:Seed failed, starting without it: "
+        "SEED_ARCHIVE_URL must be an https link\n"
+    ) in result.stderr
+    assert "INFO:" not in result.stderr
+
+
+@pytest.mark.parametrize("closed", ["stdout", "stderr"])
+def test_seed_start_launches_the_app_when_a_log_stream_is_closed(tmp_path, closed):
+    # A log pipe whose reader has gone loses its records. It must not stop
+    # the web command: that would leave the environment without an app.
+    launched = tmp_path / "launched"
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    try:
+        _run_seed_images(
+            "start",
+            env=_preview_start_env(tmp_path, f': > "{launched}"'),
+            **{closed: write_end},
+        )
+    finally:
+        os.close(write_end)
+    assert launched.exists()
+
+
+def test_seed_link_keeps_log_records_off_stdout(tmp_path):
+    # `link | pbcopy` copies stdout, which must be the link alone: for push
+    # and link even an INFO record, here a library's, goes to stderr.
+    stubs = tmp_path / "stubs"
+    (stubs / "botocore").mkdir(parents=True)
+    (stubs / "botocore" / "__init__.py").write_text("")
+    (stubs / "botocore" / "config.py").write_text(
+        "class Config:\n    def __init__(self, **settings):\n        pass\n"
+    )
+    (stubs / "boto3.py").write_text(
+        "import logging\n"
+        "class _Client:\n"
+        "    def head_object(self, **params):\n"
+        "        logging.getLogger('botocore').info('Found credentials')\n"
+        "    def generate_presigned_url(self, *args, **params):\n"
+        f"        return {SEED_LINK!r}\n"
+        "def client(*args, **settings):\n"
+        "    return _Client()\n"
+    )
+    result = _run_seed_images("link", env={**SEED_ENV, "PYTHONPATH": str(stubs)})
+    assert result.stdout == SEED_LINK + "\n"
+    assert "INFO:botocore:Found credentials\n" in result.stderr
 
 
 def test_railway_iac_replaces_legacy_config():
@@ -6658,3 +6768,23 @@ def test_split_stream_handlers_send_info_to_stdout_and_warnings_to_stderr():
     assert err.getvalue() == (
         "WARNING:test.split_streams:careful\nERROR:test.split_streams:broken\n"
     )
+
+
+def test_public_requests_write_no_log_line_of_their_own(client, caplog):
+    # Railway drops a replica's log lines beyond 500 a second, so a line per
+    # request lets a burst of requests (a scanner requesting a thousand paths
+    # within a few seconds) push out the lines that matter.
+    with caplog.at_level("INFO"):
+        for path in ("/", "/collections", "/sitemap.xml", "/.env"):
+            client.get(path)
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.name in ("app.routes_public", "app.sidecars")
+    ] == []
+
+
+def test_deployed_app_writes_no_access_log():
+    # Railway's HTTP log already records every request; uvicorn's copy of it
+    # is what exceeded the log limit. `uvicorn main:app` run by hand keeps it.
+    assert "--no-access-log" in _seed_module().procfile_web_command().split()
