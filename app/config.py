@@ -42,9 +42,12 @@ IMPORT_ROOT = Path(os.getenv("IMPORT_ROOT", BASE_DIR / "imports"))
 GALLERY_TITLE = os.getenv("GALLERY_TITLE", "Artazzen Gallery")
 SITE_URL = os.getenv("SITE_URL", "https://artazzen.com").rstrip("/")
 # Cloudflare Content Signals Policy statement for /robots.txt and the
-# Content-Signal header on public responses. Empty leaves both out.
+# Content-Signal header on public responses. Empty leaves both out. Keep it in
+# step with the line Cloudflare's managed robots.txt adds above the app's.
 CONTENT_SIGNAL = " ".join(
-    os.getenv("CONTENT_SIGNAL", "search=yes, ai-input=yes, ai-train=no").split()
+    os.getenv(
+        "CONTENT_SIGNAL", "search=yes, ai-input=yes, ai-train=no, use=reference"
+    ).split()
 )
 TEMPLATES_DIR = BASE_DIR / "templates"
 SCHEMA_PATH = BASE_DIR / "ImageSidecar.schema.json"

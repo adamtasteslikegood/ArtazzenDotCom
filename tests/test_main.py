@@ -142,7 +142,7 @@ def test_robots_txt(client: TestClient):
 def test_content_signal_in_robots_and_public_headers(
     client: TestClient, authed_client: TestClient, tmp_path, monkeypatch
 ):
-    signal = "search=yes, ai-input=yes, ai-train=no"
+    signal = "search=yes, ai-input=yes, ai-train=no, use=reference"
     monkeypatch.setattr(gallery_app.config, "CONTENT_SIGNAL", signal)
     image_root = _make_curation_root(tmp_path, monkeypatch)
     _add_real_image(image_root, "signal.jpg")

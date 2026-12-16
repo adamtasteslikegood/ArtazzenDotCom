@@ -675,7 +675,11 @@ A PR environment's volume starts empty; the repository holds no artwork. PR envi
 
 Set `CLOUDFLARE_API_TOKEN` (a token with only Zone → Cache Purge) and `CLOUDFLARE_ZONE_ID` on the Railway service. With both set, unapproving or deleting an image purges its edge copies by cache tag, and versioned image URLs may stay on the edge for a year. With either unset, purge is skipped and shared caches are capped at one day (`s-maxage=86400`). A failed purge logs a warning and never fails the admin action. Image and page purges share one queue (`media._queue_purge`): tags are sent together in one request about a second after the first change, then at most one request every 15 seconds, because the Free plan allows 5 tag purges a minute for the whole account. A second purge about 15 seconds later catches late arrivals, but not responses reaching the edge after that repeat. `media.CacheTagMiddleware` checks the last local invalidation of each response’s tag (`pages` for HTML and the sitemap, `img-*` per artwork). If the tag changed since the request began, the response is `no-store`. If headers already went out, the app queues that tag again when the body finishes. Shutdown, and the exit of a command such as `manage_sidecars.py`, send whatever is still queued.
 
-Public pages are purged the same way, all at once, by the tag `pages` (see Page caching). Cloudflare does not cache HTML by default: pages are cached only once a Cache Rule on the zone makes the public paths eligible. That rule must not match `/admin`, and should leave Edge TTL and Browser TTL on "respect origin" so the app's headers decide. Without the rule the headers change nothing, except for artwork pages whose URL ends in an image extension, which Cloudflare caches by default. With purge unset, pages stay on the edge for at most 5 minutes.
+Public pages are purged the same way, all at once, by the tag `pages` (see Page caching). Cloudflare does not cache HTML by default: pages are cached only once a Cache Rule on the zone makes the public paths eligible. That rule must not match `/admin`, and should leave Edge TTL and Browser TTL on "respect origin" so the app's headers decide. Without the rule the headers change little: Cloudflare caches only artwork pages whose URL ends in an image extension, and its zone-wide Browser Cache TTL (4 hours) replaces their `max-age=0`. With purge unset, pages stay on the edge for at most 5 minutes.
+
+`CONTENT_SIGNAL` is sent as a header, so a copy already at the edge keeps the old value (or none) until it expires, up to a year for images. `/robots.txt` and `/static` have no cache tag. After deploying a change of the value, use Caching → Configuration → Purge Everything in Cloudflare.
+
+The plan for caching, scanner blocking and leaving the volume, with its current progress, is [docs/edge-architecture-roadmap.md](docs/edge-architecture-roadmap.md). Its scanner rules answer 403 to a new public `.json` or `.js` address outside `/static/` until an exception is added.
 
 ### Admin Authentication
 
@@ -688,28 +692,28 @@ Admin routes (`/admin/*`) are protected by HTTP Basic Auth.
 
 See `.env.example` for the full list. Key vars:
 
-| Variable                           | Default                                 | Description                                                                                                         |
-| ---------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `SITE_URL`                         | `https://artazzen.com`                  | Canonical site URL for SEO (sitemap, robots.txt, canonical tags)                                                    |
-| `CONTENT_SIGNAL`                   | `search=yes, ai-input=yes, ai-train=no` | Content Signals line in `/robots.txt` and `Content-Signal` header outside `/admin`; empty sends neither             |
-| `UPSCALER_URL`                     | (unset)                                 | Public URL of the separate upscaler service (`services/upscaler`); the admin shows an "Upscaler" link only when set |
-| `IMAGES_DIR`                       | `Static/images`                         | Image storage path. Set to `/data/images` on Railway                                                                |
-| `IMPORT_ROOT`                      | `imports`                               | Only server directory allowed as a source for admin filesystem imports                                              |
-| `ADMIN_USERNAME`                   | `admin`                                 | Basic auth username for admin                                                                                       |
-| `ADMIN_PASSWORD`                   | _(none)_                                | Basic auth password (**required** for admin)                                                                        |
-| `MY_OPENAI_API_KEY`                | _(none)_                                | OpenAI API key for AI metadata                                                                                      |
-| `OPENAI_IMAGE_METADATA_MODEL`      | `gpt-6-luna`                            | Model for AI descriptions                                                                                           |
-| `OPENAI_IMAGE_METADATA_MAX_TOKENS` | `4000`                                  | Startup output token limit per AI request, kept inside 4,000 to 14,000; a limit saved in `ai_config.json` wins      |
-| `OPENAI_TIMEOUT_SECONDS`           | `30`                                    | Base OpenAI timeout; scaled by effort and token limit, to 300 s (or this, if higher)                                |
-| `AI_MAX_RETRIES`                   | `5`                                     | Targeted retries after a failed automatic AI attempt                                                                |
-| `AI_RETRY_DELAY_SECONDS`           | `60`                                    | Minimum wait between those automatic retries                                                                        |
-| `MAX_UPLOAD_SIZE_MB`               | `50`                                    | Max upload file size                                                                                                |
-| `CLOUDFLARE_API_TOKEN`             | _(none)_                                | Cache Purge token; with the zone id, enables purge of images and public pages                                       |
-| `CLOUDFLARE_ZONE_ID`               | _(none)_                                | Cloudflare zone of the site                                                                                         |
-| `FIRE_OPAL_PAYLINK_URL`            | _(none)_                                | Hosted pay link for the Fire Opal membership on `/join` (https only)                                                |
-| `SUPPORT_LINKS`                    | _(none)_                                | `Label\|URL; Label\|URL` sponsorship links on `/join` (https only)                                                  |
-| `JOIN_FEATURE_IMAGE`               | _(first artwork)_                       | File name of the approved image shown beside the offer on `/join`                                                   |
-| `PORT`                             | _(uvicorn default)_                     | Server port (set by Railway)                                                                                        |
+| Variable                           | Default                                                | Description                                                                                                         |
+| ---------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `SITE_URL`                         | `https://artazzen.com`                                 | Canonical site URL for SEO (sitemap, robots.txt, canonical tags)                                                    |
+| `CONTENT_SIGNAL`                   | `search=yes, ai-input=yes, ai-train=no, use=reference` | Content Signals line in `/robots.txt` and `Content-Signal` header outside `/admin`; empty sends neither             |
+| `UPSCALER_URL`                     | (unset)                                                | Public URL of the separate upscaler service (`services/upscaler`); the admin shows an "Upscaler" link only when set |
+| `IMAGES_DIR`                       | `Static/images`                                        | Image storage path. Set to `/data/images` on Railway                                                                |
+| `IMPORT_ROOT`                      | `imports`                                              | Only server directory allowed as a source for admin filesystem imports                                              |
+| `ADMIN_USERNAME`                   | `admin`                                                | Basic auth username for admin                                                                                       |
+| `ADMIN_PASSWORD`                   | _(none)_                                               | Basic auth password (**required** for admin)                                                                        |
+| `MY_OPENAI_API_KEY`                | _(none)_                                               | OpenAI API key for AI metadata                                                                                      |
+| `OPENAI_IMAGE_METADATA_MODEL`      | `gpt-6-luna`                                           | Model for AI descriptions                                                                                           |
+| `OPENAI_IMAGE_METADATA_MAX_TOKENS` | `4000`                                                 | Startup output token limit per AI request, kept inside 4,000 to 14,000; a limit saved in `ai_config.json` wins      |
+| `OPENAI_TIMEOUT_SECONDS`           | `30`                                                   | Base OpenAI timeout; scaled by effort and token limit, to 300 s (or this, if higher)                                |
+| `AI_MAX_RETRIES`                   | `5`                                                    | Targeted retries after a failed automatic AI attempt                                                                |
+| `AI_RETRY_DELAY_SECONDS`           | `60`                                                   | Minimum wait between those automatic retries                                                                        |
+| `MAX_UPLOAD_SIZE_MB`               | `50`                                                   | Max upload file size                                                                                                |
+| `CLOUDFLARE_API_TOKEN`             | _(none)_                                               | Cache Purge token; with the zone id, enables purge of images and public pages                                       |
+| `CLOUDFLARE_ZONE_ID`               | _(none)_                                               | Cloudflare zone of the site                                                                                         |
+| `FIRE_OPAL_PAYLINK_URL`            | _(none)_                                               | Hosted pay link for the Fire Opal membership on `/join` (https only)                                                |
+| `SUPPORT_LINKS`                    | _(none)_                                               | `Label\|URL; Label\|URL` sponsorship links on `/join` (https only)                                                  |
+| `JOIN_FEATURE_IMAGE`               | _(first artwork)_                                      | File name of the approved image shown beside the offer on `/join`                                                   |
+| `PORT`                             | _(uvicorn default)_                                    | Server port (set by Railway)                                                                                        |
 
 ## Core Principles
 

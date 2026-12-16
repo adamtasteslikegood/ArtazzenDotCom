@@ -4,6 +4,8 @@
 > Date: 2026-12-13 | Branch: `docs/originals-and-ai-crawler-plan` | Evidence: `docs/investigations/2026-12-railway-memory.md` (PR #303)
 >
 > Update 2026-12-14: PR #308 (`159b903`, `dev` only) implemented the delivery changes in A1 and A3–A5 and A2's first-frame stills and tests. The Part A checklist is historical; `derivatives --check`, `CONTENT_SIGNAL`, `purge-originals` and production cutover remain outstanding.
+>
+> Update 2026-12-16: the private-originals release (0.7.0) is in production; purging the old edge copies is still outstanding. PR #328 implements A6 with the decision 5 values as the default when `CONTENT_SIGNAL` is unset; empty still sends neither. Progress is tracked in the [edge roadmap](../../edge-architecture-roadmap.md).
 
 **Goal:** The public site serves only resized copies of each artwork. Full-size originals are reachable only through the authenticated admin. Cloudflare's AI-crawler controls then enforce what `robots.txt` already declares.
 
@@ -36,7 +38,7 @@ Sizes: derivatives are 480, 1600 and 2560 px WebP. The 2560 px copy is built onl
 | --------------------------------------------------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | Managed `robots.txt` (`is_robots_txt_managed`)      | on                                      | Prepends `Content-Signal: search=yes,ai-train=no,use=reference` and `Disallow: /` for about 30 training crawlers  |
 | AI training (`ai_training`)                         | `disallow`                              | `robots.txt` only with sync off; with sync on, also blocks Training at the edge except mixed Search/Training bots |
-| Bot Preference Sync (`bot_preference_sync_enabled`) | unknown                                 | Check in B1 before describing current enforcement; managed `robots.txt` alone does not establish this value       |
+| Bot Preference Sync (`bot_preference_sync_enabled`) | on (read 2026-12-16)                    | With `ai_training=disallow`, also blocks Training crawlers at the edge, except mixed Search/Training bots         |
 | Block AI bots (`ai_bots_protection`)                | `disabled`                              | The older single rule for all AI scrapers and crawlers is off                                                     |
 | AI search (`ai_search`)                             | `disabled`                              | No `robots.txt` policy for AI search bots, so no `ai-input` signal is sent                                        |
 | AI assistants and agents (`ai_user`)                | `only_on_ad_pages`                      | The site shows no ads, so in effect not blocked                                                                   |
