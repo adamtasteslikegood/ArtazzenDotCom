@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -33,6 +34,38 @@ query {
 """
 KEY = seed.DEFAULT_KEY
 DEFAULT_DIR = seed.REPO_ROOT / "test_data" / "images"
+
+
+def file_identity(info: os.stat_result) -> tuple[int, int, int, int, int, int]:
+    """Fields that must stay stable between validation and capture."""
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_mode,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
+
+
+def write_revision(revision: Path, etag: str) -> None:
+    """Replace an ETag sidecar without mutating hard-linked stale copies."""
+    revision.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(
+        dir=revision.parent, prefix=f".{revision.name}.", text=True
+    )
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            out.write(etag)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, revision)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def staging_bucket() -> tuple[Any, str]:
@@ -83,21 +116,35 @@ def read_json(path: Path, schema: str) -> dict[str, Any]:
     return data
 
 
-def validate_seed(folder: Path) -> list[Path]:
+def validate_seed(
+    folder: Path,
+    identities: dict[Path, tuple[int, int, int, int, int, int]] | None = None,
+) -> list[Path]:
     """Only publish approved pairs and the two optional registries."""
-    if not folder.is_dir() or folder.is_symlink():
+    try:
+        folder_info = folder.lstat()
+    except FileNotFoundError:
+        folder_info = None
+    if folder_info is None or not stat.S_ISDIR(folder_info.st_mode):
         raise ValueError(f"Not a local seed directory: {folder}")
+    if identities is not None:
+        identities[Path(".")] = file_identity(folder_info)
     files = []
     for path in sorted(folder.rglob("*")):
         name = path.relative_to(folder)
-        if path.is_symlink():
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode):
             raise ValueError(f"Symlink not allowed: {name}")
-        if name == Path(".curation") and path.is_dir():
+        if name == Path(".curation") and stat.S_ISDIR(info.st_mode):
+            if identities is not None:
+                identities[name] = file_identity(info)
             continue
         if path.name == ".DS_Store" or name in seed.LOCKFILES:
             continue
-        if not path.is_file():
+        if not stat.S_ISREG(info.st_mode):
             raise ValueError(f"Unexpected directory or special file: {name}")
+        if identities is not None:
+            identities[name] = file_identity(info)
         files.append(name)
 
     images = [
@@ -172,6 +219,50 @@ def validate_seed(folder: Path) -> list[Path]:
     return files
 
 
+def capture_seed(
+    folder: Path,
+    files: list[Path],
+    identities: dict[Path, tuple[int, int, int, int, int, int]],
+    snapshot: Path,
+) -> None:
+    """Copy exactly the regular files validated above, without following links."""
+    for name, expected in identities.items():
+        current = folder if name == Path(".") else folder / name
+        try:
+            if file_identity(current.lstat()) != expected:
+                raise ValueError
+        except (FileNotFoundError, ValueError):
+            raise ValueError(f"Seed changed during capture: {name}") from None
+
+    no_follow = getattr(os, "O_NOFOLLOW", None)
+    if no_follow is None:
+        raise ValueError("This platform cannot safely capture seed files.")
+    for name in files:
+        source = folder / name
+        destination = snapshot / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            handle = os.open(source, os.O_RDONLY | no_follow)
+        except OSError:
+            raise ValueError(f"Seed changed during capture: {name}") from None
+        try:
+            before = os.fstat(handle)
+            if (
+                not stat.S_ISREG(before.st_mode)
+                or file_identity(before) != identities[name]
+            ):
+                raise ValueError(f"Seed changed during capture: {name}")
+            with (
+                os.fdopen(handle, "rb", closefd=False) as source_file,
+                destination.open("xb") as destination_file,
+            ):
+                shutil.copyfileobj(source_file, destination_file)
+            if file_identity(os.fstat(handle)) != identities[name]:
+                raise ValueError(f"Seed changed during capture: {name}")
+        finally:
+            os.close(handle)
+
+
 def download(client: Any, bucket: str, folder: Path, revision: Path) -> None:
     if revision.is_symlink():
         raise ValueError("Refusing to write through a revision symlink.")
@@ -188,9 +279,8 @@ def download(client: Any, bucket: str, folder: Path, revision: Path) -> None:
             copied, skipped = seed.pull(tar, target)
             if skipped or copied != len(tar.getmembers()):
                 raise ValueError("Incomplete or unsafe seed archive.")
-        validate_seed(target)
         target.rename(folder)
-        revision.write_text(obj["ETag"])
+        write_revision(revision, obj["ETag"])
     print(f"Downloaded to {folder}")
 
 
@@ -200,7 +290,8 @@ def publish(client: Any, bucket: str, folder: Path, revision: Path, yes: bool) -
     etag = revision.read_text().strip()
     if client.head_object(Bucket=bucket, Key=KEY)["ETag"] != etag:
         raise ValueError("Remote seed changed. Download to a new --dir and reconcile.")
-    files = validate_seed(folder)
+    identities: dict[Path, tuple[int, int, int, int, int, int]] = {}
+    files = validate_seed(folder, identities)
     for name in files:
         print(name)
     if not yes:
@@ -209,9 +300,7 @@ def publish(client: Any, bucket: str, folder: Path, revision: Path, yes: bool) -
     with tempfile.TemporaryDirectory() as scratch:
         snapshot = Path(scratch) / "images"
         # Only pack the reviewed files. Validate the exact bytes to be uploaded.
-        for name in files:
-            (snapshot / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(folder / name, snapshot / name)
+        capture_seed(folder, files, identities, snapshot)
         validate_seed(snapshot)
         archive = Path(scratch) / "seed.tar"
         seed.build_archive(snapshot, archive)
@@ -223,7 +312,7 @@ def publish(client: Any, bucket: str, folder: Path, revision: Path, yes: bool) -
                 ContentType="application/x-tar",
                 IfMatch=etag,
             )
-        revision.write_text(result["ETag"])
+        write_revision(revision, result["ETag"])
     print(f"Published staging-dev/{KEY}. Existing unexpired links still work.")
 
 
