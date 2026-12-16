@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-15
+
 ### Added
 
 - Manage shared preview artwork from a trusted machine with `scripts/manage-seed.sh`. Publishing defaults to a dry run and rejects stale downloads.
