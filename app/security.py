@@ -27,6 +27,8 @@ class _SecurityHeadersMiddleware(BaseHTTPMiddleware):
         if request.url.path.startswith("/admin"):
             # Public pages are cached at the edge; nothing behind the login may be.
             response.headers.setdefault("Cache-Control", "no-store")
+        elif config.CONTENT_SIGNAL:
+            response.headers.setdefault("Content-Signal", config.CONTENT_SIGNAL)
         return response
 
 

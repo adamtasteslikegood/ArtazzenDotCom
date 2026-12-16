@@ -132,23 +132,24 @@ Runtime settings persist in `ai_config.json` and are editable from the admin UI 
 
 See `.env.example` for the full list. Key variables:
 
-| Variable                           | Default                | Description                                                                                                         |
-| ---------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `SITE_URL`                         | `https://artazzen.com` | Canonical site URL for SEO (sitemap, canonical tags)                                                                |
-| `UPSCALER_URL`                     | (unset)                | Public URL of the separate upscaler service (`services/upscaler`); the admin shows an "Upscaler" link only when set |
-| `IMAGES_DIR`                       | `Static/images`        | Image storage path. Set to `/data/images` on Railway                                                                |
-| `IMPORT_ROOT`                      | `imports`              | Allowed source directory for admin filesystem imports                                                               |
-| `ADMIN_USERNAME`                   | `admin`                | Basic auth username for admin                                                                                       |
-| `ADMIN_PASSWORD`                   | _(none)_               | Basic auth password (**required** for admin access)                                                                 |
-| `MY_OPENAI_API_KEY`                | _(none)_               | OpenAI API key for AI metadata                                                                                      |
-| `OPENAI_IMAGE_METADATA_MODEL`      | `gpt-6-luna`           | Startup model fallback; persisted AI config wins                                                                    |
-| `OPENAI_IMAGE_METADATA_MAX_TOKENS` | `4000`                 | Startup output token limit, kept inside 4,000 to 14,000; persisted AI config wins                                   |
-| `OPENAI_TIMEOUT_SECONDS`           | `30`                   | Base OpenAI timeout; scaled by effort and token limit, to 300 s (or this, if higher)                                |
-| `AI_MAX_RETRIES`                   | `5`                    | Automatic AI retries per image after a failed attempt                                                               |
-| `AI_RETRY_DELAY_SECONDS`           | `60`                   | Minimum seconds between automatic AI retries                                                                        |
-| `MAX_UPLOAD_SIZE_MB`               | `50`                   | Max upload file size                                                                                                |
-| `CLOUDFLARE_API_TOKEN`             | _(none)_               | Cache Purge token; enables purge of unpublished images and of public pages                                          |
-| `CLOUDFLARE_ZONE_ID`               | _(none)_               | Cloudflare zone id, required with the token                                                                         |
+| Variable                           | Default                                                | Description                                                                                                         |
+| ---------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `SITE_URL`                         | `https://artazzen.com`                                 | Canonical site URL for SEO (sitemap, canonical tags)                                                                |
+| `CONTENT_SIGNAL`                   | `search=yes, ai-input=yes, ai-train=no, use=reference` | Content Signals line in `/robots.txt` and `Content-Signal` header outside `/admin`; empty sends neither             |
+| `UPSCALER_URL`                     | (unset)                                                | Public URL of the separate upscaler service (`services/upscaler`); the admin shows an "Upscaler" link only when set |
+| `IMAGES_DIR`                       | `Static/images`                                        | Image storage path. Set to `/data/images` on Railway                                                                |
+| `IMPORT_ROOT`                      | `imports`                                              | Allowed source directory for admin filesystem imports                                                               |
+| `ADMIN_USERNAME`                   | `admin`                                                | Basic auth username for admin                                                                                       |
+| `ADMIN_PASSWORD`                   | _(none)_                                               | Basic auth password (**required** for admin access)                                                                 |
+| `MY_OPENAI_API_KEY`                | _(none)_                                               | OpenAI API key for AI metadata                                                                                      |
+| `OPENAI_IMAGE_METADATA_MODEL`      | `gpt-6-luna`                                           | Startup model fallback; persisted AI config wins                                                                    |
+| `OPENAI_IMAGE_METADATA_MAX_TOKENS` | `4000`                                                 | Startup output token limit, kept inside 4,000 to 14,000; persisted AI config wins                                   |
+| `OPENAI_TIMEOUT_SECONDS`           | `30`                                                   | Base OpenAI timeout; scaled by effort and token limit, to 300 s (or this, if higher)                                |
+| `AI_MAX_RETRIES`                   | `5`                                                    | Automatic AI retries per image after a failed attempt                                                               |
+| `AI_RETRY_DELAY_SECONDS`           | `60`                                                   | Minimum seconds between automatic AI retries                                                                        |
+| `MAX_UPLOAD_SIZE_MB`               | `50`                                                   | Max upload file size                                                                                                |
+| `CLOUDFLARE_API_TOKEN`             | _(none)_                                               | Cache Purge token; enables purge of unpublished images and of public pages                                          |
+| `CLOUDFLARE_ZONE_ID`               | _(none)_                                               | Cloudflare zone id, required with the token                                                                         |
 
 By default, `/images` serves only fresh derivatives of approved artwork. Grids use 480 px WebP and artwork pages and sitemap entries use 1600 px WebP. Zoom opens the 2560 px WebP when available (sources wider than 1600 px), otherwise the display copy. Social cards and artwork JSON-LD use a 1200 px JPEG with transparency composited over Parchment. Animated GIFs and WebPs use still previews from the first frame. The files in `IMAGES_DIR/.derived/` are never upscaled. Small copies can retain the source dimensions. Versioned assets cache for a year; unversioned ones cache for an hour. Use authenticated `/admin/image/{name}` for originals.
 

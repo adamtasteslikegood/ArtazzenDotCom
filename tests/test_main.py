@@ -139,6 +139,35 @@ def test_robots_txt(client: TestClient):
     assert "sitemap.xml" in response.text
 
 
+def test_content_signal_in_robots_and_public_headers(
+    client: TestClient, authed_client: TestClient, tmp_path, monkeypatch
+):
+    signal = "search=yes, ai-input=yes, ai-train=no, use=reference"
+    monkeypatch.setattr(gallery_app.config, "CONTENT_SIGNAL", signal)
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(image_root, "signal.jpg")
+    media.ensure_derivatives(image_root / "signal.jpg")
+
+    robots = client.get("/robots.txt").text
+    assert robots.startswith(f"User-agent: *\nContent-Signal: {signal}\n")
+    assert client.get("/").headers["content-signal"] == signal
+    artwork = client.get("/artwork/signal.jpg")
+    assert artwork.status_code == 200
+    assert artwork.headers["content-signal"] == signal
+    image = client.get(media.derivative_url("signal.jpg", 1600))
+    assert image.status_code == 200
+    assert image.headers["content-signal"] == signal
+    assert "content-signal" not in authed_client.get("/admin").headers
+
+
+def test_empty_content_signal_leaves_robots_and_headers_out(
+    client: TestClient, monkeypatch
+):
+    monkeypatch.setattr(gallery_app.config, "CONTENT_SIGNAL", "")
+    assert "Content-Signal" not in client.get("/robots.txt").text
+    assert "content-signal" not in client.get("/").headers
+
+
 def test_sitemap_xml(client: TestClient):
     response = client.get("/sitemap.xml")
     assert response.status_code == 200
