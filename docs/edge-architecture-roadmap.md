@@ -135,8 +135,8 @@ Step 3 forces two decisions:
 
 - **Who builds a public page while Railway sleeps?** Either the Worker renders it
   from the database, which means a second copy of every template in JavaScript,
-  or FastAPI renders each page once at approval and stores the HTML. The second
-  keeps one set of templates (idea B below).
+  or FastAPI renders each affected page after a committed public-state change
+  and stores the HTML. The second keeps one set of templates (idea B below).
 - **How does Python reach a Cloudflare database?** D1 is built for Workers.
   FastAPI on Railway can reach it only over HTTP, so every admin save becomes a
   network call. Idea D lists SQLite hosts Python can talk to directly.
