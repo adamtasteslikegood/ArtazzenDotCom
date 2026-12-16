@@ -69,10 +69,12 @@ Then, from the repository root, with the Railway CLI logged in. The pinned
 SDK needs Railway CLI 5.42.1 or newer, because the IaC engine now ships in the
 CLI; an older CLI stops at `plan` with "This version of railway/iac requires
 Railway CLI 5.42.1 or newer". Check first and upgrade if it is older
-(`railway upgrade`, or reinstall the CLI the way you installed it):
+(`railway upgrade`, or reinstall the CLI the way you installed it). The SDK
+also needs Node.js 22 or newer (its `engines` field), so check that too:
 
 ```bash
 railway --version              # must be 5.42.1 or newer
+node --version                 # must be v22 or newer
 npm ci --prefix .railway       # the IaC SDK (railway 3.17.0), only for plan/apply
 railway link                   # ArtazZen.com / pr-preview-base-env / ArtazzenDotCom
 railway config migrate status  # expected to list no service (railway.json was auto-detected)
