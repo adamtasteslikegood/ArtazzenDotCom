@@ -6658,3 +6658,23 @@ def test_split_stream_handlers_send_info_to_stdout_and_warnings_to_stderr():
     assert err.getvalue() == (
         "WARNING:test.split_streams:careful\nERROR:test.split_streams:broken\n"
     )
+
+
+def test_public_requests_write_no_log_line_of_their_own(client, caplog):
+    # Railway drops a replica's log lines beyond 500 a second, so a line per
+    # request lets a burst of requests (a scanner probing a thousand paths in
+    # a second) push out the lines that matter.
+    with caplog.at_level("INFO"):
+        for path in ("/", "/collections", "/sitemap.xml", "/.env"):
+            client.get(path)
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.name in ("app.routes_public", "app.sidecars")
+    ] == []
+
+
+def test_deployed_app_writes_no_access_log():
+    # Railway's HTTP log already records every request; uvicorn's copy of it
+    # is what exceeded the log limit. `uvicorn main:app` run by hand keeps it.
+    assert "--no-access-log" in _seed_module().procfile_web_command().split()
