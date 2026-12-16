@@ -1,3 +1,5 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
 # Edge Architecture Roadmap
 
 Status: step 0 is nearly finished; nothing after it has started. Last updated
@@ -187,7 +189,7 @@ migration. Add SQLite later, when a feature such as search needs queries.
 | Idea                            | What it is                                                                        | The catch                                                                                                                                      | Verdict                                |
 | ------------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
 | A. Stop at step 0               | Cache rules, tiered cache, scanner block, page purge                              | Railway stays the single point of failure; cached pages cover short outages only                                                               | Do first, whatever comes next          |
-| B. Publish public snapshots     | Render or remove affected pages and public assets after every public-state change | Revoke withdrawals before acknowledgement; upload versioned outputs, then swap the approved-key manifest last                                | **Recommended**                        |
+| B. Publish public snapshots     | Render or remove affected pages and public assets after every public-state change | Revoke withdrawals before acknowledgement; upload versioned outputs, then swap the approved-key manifest last                                  | **Recommended**                        |
 | C. No database yet              | Sidecar JSON stays the source of truth in the private bucket beside the images    | Publish one catalog plus the public-key manifest; the Worker must never serve private objects, and bucket writes have no registry file lock    | **Recommended, with B**                |
 | D. SQLite that Python can reach | A hosted SQLite such as Turso, or a file copied to the bucket by Litestream       | One more vendor, or a restore on every wake; a Worker cannot query either as cheaply as D1                                                     | Prefer over D1 if the app stays Python |
 | E. Let Cloudflare resize        | Store originals only; Image Transformations makes each size on first request      | Billed per unique size past an allowance; originals must be readable by Cloudflare yet closed to visitors. `TODOS.md` lists it as decision D7  | Cost it before step 2                  |
