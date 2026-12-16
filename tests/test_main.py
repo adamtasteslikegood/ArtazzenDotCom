@@ -5040,6 +5040,81 @@ def test_unapprove_purges_cdn_by_tag(authed_client, client, tmp_path, monkeypatc
     assert client.get(social).status_code == 404
 
 
+@pytest.mark.parametrize("withdrawn", ["a.jpg", "other.jpg"])
+def test_versioned_image_checked_before_unapprove_spans_both_purges(
+    authed_client, tmp_path, monkeypatch, withdrawn
+):
+    authed_client.portal.call(app.state.intake.idle)
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(root, "a.jpg")
+    _add_real_image(root, "other.jpg")
+    media.ensure_derivatives(root / "a.jpg")
+    url = media.derivative_url("a.jpg", 480)
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    allowed = media.PublicImageFiles._allowed
+
+    def delayed_check(self, relative):
+        tag = allowed(self, relative)
+        assert tag == media.cache_tag("a.jpg")
+        # Pause in the worker after authorization, before response headers.
+        assert authed_client.post(f"/admin/unapprove/{withdrawn}").is_success
+        authed_client.portal.call(app.state.intake.idle)
+        timers[0].function()
+        timers[1].function()
+        assert all(media.cache_tag(withdrawn) in c[1]["json"]["tags"] for c in calls)
+        return tag
+
+    with monkeypatch.context() as patch:
+        patch.setattr(media.PublicImageFiles, "_allowed", delayed_check)
+        response = authed_client.get(url)
+    assert response.status_code == 200
+    assert len(calls) == len(timers) == 2
+    if withdrawn == "a.jpg":
+        assert response.headers["cache-control"] == "no-store"
+        assert "cache-tag" not in response.headers
+        assert authed_client.get(url).status_code == 404
+    else:
+        assert response.headers["cache-control"] == IMMUTABLE
+        assert response.headers["cache-tag"] == media.cache_tag("a.jpg")
+
+
+def test_versioned_image_deleted_during_send_is_purged_after_body(
+    authed_client, tmp_path, monkeypatch
+):
+    authed_client.portal.call(app.state.intake.idle)
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(root, "a.jpg")
+    media.ensure_derivatives(root / "a.jpg")
+    url = media.derivative_url("a.jpg", 480)
+    tag = media.cache_tag("a.jpg")
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+
+    async def stalled_download(scope, receive, send):
+        async def delayed_send(message):
+            if message["type"] == "http.response.body" and not calls:
+                deleted = await asyncio.to_thread(
+                    authed_client.post, "/admin/delete/a.jpg"
+                )
+                assert deleted.is_success
+                timers[0].function()
+                timers[1].function()
+                assert len(calls) == len(timers) == 2
+                assert all(tag in c[1]["json"]["tags"] for c in calls)
+            await send(message)
+
+        await app(scope, receive, delayed_send)
+
+    response = TestClient(stalled_download).get(url)
+    assert response.headers["cache-control"] == IMMUTABLE
+    assert response.headers["cache-tag"] == tag
+    assert len(timers) == 3
+    timers[2].function()
+    assert calls[2][1]["json"] == {"tags": [tag]}
+    assert authed_client.get(url).status_code == 404
+
+
 @pytest.mark.parametrize("failure", ["http_500", "timeout"])
 def test_purge_failure_does_not_fail_admin_action(
     authed_client, tmp_path, monkeypatch, caplog, failure
@@ -5166,7 +5241,7 @@ async def test_page_sent_across_a_change_is_purged_after_the_body(monkeypatch):
             assert len(timers) == 2
 
     page = Response("old", headers=media.page_headers())
-    await media.PageCacheMiddleware(page)({"type": "http"}, None, send)
+    await media.CacheTagMiddleware(page)({"type": "http"}, None, send)
     timers[2].function()
     assert calls[2][1]["json"] == {"tags": [media.PAGES_TAG]}
 

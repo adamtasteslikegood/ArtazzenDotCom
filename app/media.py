@@ -38,7 +38,7 @@ CACHE_UNVERSIONED = "public, max-age=3600"
 NO_STORE = {"Cache-Control": "no-store"}
 # Every public page and the sitemap share this tag, so one purge drops them all.
 PAGES_TAG = "pages"
-_page_generation = object()  # replaced on each local catalog invalidation
+
 # Longest the edge keeps a page. A purge follows every catalog change, so this
 # only bounds how long a page stays stale after a purge that failed.
 PAGE_EDGE_SECONDS = 7 * 86400
@@ -89,8 +89,22 @@ def cache_tag(filename: str) -> str:
     return f"img-{digest[:16]}"
 
 
-class PageCacheMiddleware:
-    """Guard tagged HTML and sitemap responses across catalog changes."""
+# The response tag isn't known at request start. Record only invalidations
+# (never arbitrary requested URLs), independently of the two purge timers.
+_generation_lock = threading.Lock()
+_generation = 0
+_invalidated_at: dict[str, int] = {}
+
+
+def _invalidate(tag: str) -> None:
+    global _generation
+    with _generation_lock:
+        _generation += 1
+        _invalidated_at[tag] = _generation
+
+
+class CacheTagMiddleware:
+    """Guard public pages, the sitemap and images across local invalidations."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -99,19 +113,24 @@ class PageCacheMiddleware:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
 
-        generation = _page_generation
-        sent_cacheable_page = False
+        with _generation_lock:
+            started = _generation
+        sent_tag: str | None = None
+
+        def invalidated(tag: str) -> bool:
+            with _generation_lock:
+                return _invalidated_at.get(tag, 0) > started
 
         async def send_checked(message: Message) -> None:
-            nonlocal sent_cacheable_page
+            nonlocal sent_tag
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
-                if headers.get("Cache-Tag") == PAGES_TAG:
-                    if generation is not _page_generation:
-                        headers["Cache-Control"] = "no-store"
-                        del headers["Cache-Tag"]
-                    else:
-                        sent_cacheable_page = True
+                tag = headers.get("Cache-Tag")
+                if tag and invalidated(tag):
+                    headers["Cache-Control"] = "no-store"
+                    del headers["Cache-Tag"]
+                else:
+                    sent_tag = tag
             await send(message)
 
         try:
@@ -119,12 +138,8 @@ class PageCacheMiddleware:
         finally:
             # Once headers have gone out, purge after the body drains. Don't
             # advance the generation again: a late send isn't a new mutation.
-            if (
-                sent_cacheable_page
-                and generation is not _page_generation
-                and purge_configured()
-            ):
-                _queue_purge(PAGES_TAG, "public pages")
+            if sent_tag and invalidated(sent_tag) and purge_configured():
+                _queue_purge(sent_tag, sent_tag)
 
 
 def page_headers() -> dict[str, str]:
@@ -783,10 +798,12 @@ def purge_public(filename: str) -> None:
 
     Called after an image stops being public.
     """
+    tag = cache_tag(filename)
+    _invalidate(tag)
     if not purge_configured():
         logger.info("CDN purge skipped for %s: Cloudflare is not configured", filename)
         return
-    _queue_purge(cache_tag(filename), filename)
+    _queue_purge(tag, filename)
 
 
 def purge_pages() -> None:
@@ -796,7 +813,6 @@ def purge_pages() -> None:
     never blocks. Image and page purges share one queue, so the last change is
     always purged and a busy curating session stays inside Cloudflare's limit.
     """
-    global _page_generation
-    _page_generation = object()
+    _invalidate(PAGES_TAG)
     if purge_configured():
         _queue_purge(PAGES_TAG, "public pages")
