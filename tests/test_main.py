@@ -5249,6 +5249,8 @@ def test_render_spanning_both_purges_is_not_cacheable(
     assert "withdrawn.jpg" in stale.text
     assert stale.headers["cache-control"] == "no-store"
     assert "cache-tag" not in stale.headers
+    # Intake purges pages again once it has processed the unapproved image.
+    authed_client.portal.call(app.state.intake.idle)
     fresh = authed_client.get(path)
     assert "withdrawn.jpg" not in fresh.text
     assert fresh.headers["cache-tag"] == media.PAGES_TAG
