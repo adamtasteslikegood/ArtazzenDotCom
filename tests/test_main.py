@@ -6662,8 +6662,8 @@ def test_split_stream_handlers_send_info_to_stdout_and_warnings_to_stderr():
 
 def test_public_requests_write_no_log_line_of_their_own(client, caplog):
     # Railway drops a replica's log lines beyond 500 a second, so a line per
-    # request lets a burst of requests (a scanner probing a thousand paths in
-    # a second) push out the lines that matter.
+    # request lets a burst of requests (a scanner requesting a thousand paths
+    # within a few seconds) push out the lines that matter.
     with caplog.at_level("INFO"):
         for path in ("/", "/collections", "/sitemap.xml", "/.env"):
             client.get(path)
