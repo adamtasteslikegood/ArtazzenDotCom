@@ -139,6 +139,34 @@ def test_reject_unsafe_or_incomplete_seed(bucket, tmp_path, problem):
     assert bucket.writes == 0
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-8-sig"])
+@pytest.mark.parametrize("name", ["keep.json", ".curation/collections.json"])
+def test_reject_json_the_gallery_cannot_read(bucket, tmp_path, encoding, name):
+    assert manage.main(["download"]) == 0
+    folder = tmp_path / "images"
+    write_registries(folder, [{"id": "one", "title": "One"}])
+    path = folder / name
+    path.write_bytes(path.read_text(encoding="utf-8").encode(encoding))
+    assert manage.main(["validate"]) == 1
+    assert manage.main(["publish", "--yes"]) == 1
+    assert bucket.writes == 0
+
+
+def test_shared_sidecar_round_trip_checks_both_images(bucket, tmp_path):
+    assert manage.main(["download"]) == 0
+    folder = tmp_path / "images"
+    Image.new("RGB", (4, 4)).save(folder / "keep.jpg")
+    assert manage.main(["publish", "--yes"]) == 0
+    fresh = tmp_path / "fresh"
+    assert manage.main(["download", "--dir", str(fresh)]) == 0
+    for name in ("keep.jpg", "keep.png", "keep.json"):
+        assert (fresh / name).read_bytes() == (folder / name).read_bytes()
+
+    (folder / "keep.png").write_bytes(b"corrupt second image")
+    assert manage.main(["publish", "--yes"]) == 1
+    assert bucket.writes == 1
+
+
 def test_gps_blocks_publication(bucket, monkeypatch, capsys):
     assert manage.main(["download"]) == 0
     monkeypatch.setattr(

@@ -18,7 +18,8 @@ start  What a PR environment runs to start: pull, then run the Procfile's
        nothing is pulled, so any environment can safely start this way.
 push   On a trusted machine: pack a local folder (artwork, sidecars, curation
        registries) into one archive, upload it to the bucket and print a
-       read-only link to it. Replaces the previous archive.
+       read-only link to it. Initial creation only: overwrites unconditionally.
+       For replacements use scripts/manage-seed.sh download, then publish --yes.
 link   Print a new read-only link to the archive already in the bucket.
 
 What an environment needs is the link, and nothing else:
@@ -151,7 +152,7 @@ def is_pr_environment(environ: Mapping[str, str]) -> bool:
 
 
 def make_client(source: SeedSource) -> Any:
-    # Only push and link reach this, on a trusted machine: boto3 is not an
+    # Only trusted workstation commands reach this: boto3 is not an
     # application dependency and environments never hold these credentials.
     try:
         import boto3

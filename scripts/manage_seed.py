@@ -76,7 +76,7 @@ def staging_bucket() -> tuple[Any, str]:
 
 def read_json(path: Path, schema: str) -> dict[str, Any]:
     try:
-        data = json.loads(path.read_bytes())
+        data = json.loads(path.read_text(encoding="utf-8"))
         validate(data, json.loads((seed.REPO_ROOT / schema).read_bytes()))
     except (ValidationError, ValueError):
         raise ValueError(f"{path.name} does not match {schema}") from None
@@ -114,8 +114,6 @@ def validate_seed(folder: Path) -> list[Path]:
         raise ValueError("No artwork to publish.")
     image_names = {image.name for image in images}
     sidecars = {f.with_suffix(".json") for f in images}
-    if len(sidecars) != len(images):
-        raise ValueError("Two images share a sidecar.")
     extra = set(files) - set(images) - sidecars - set(seed.EMPTY_REGISTRIES)
     if extra:
         raise ValueError(f"Unexpected or unpaired file: {min(extra)}")

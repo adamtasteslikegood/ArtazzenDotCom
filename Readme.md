@@ -168,7 +168,7 @@ railway login          # if not already signed in
 ./scripts/manage-seed.sh status
 ```
 
-Edit the folder, not the bucket. Add or remove an image **and** its same-stem JSON sidecar together. Update any collection covers and series references in `.curation/`. Include only approved, preview-safe works: anyone with the signed link can read the originals and metadata. Validation checks the schemas and rejects unexpected files, missing pairs, non-approved works, and EXIF GPS data. Review the content yourself too.
+Edit the folder, not the bucket. Save sidecars and registries as UTF-8 without a BOM. Each image needs a same-stem JSON sidecar. If `study.jpg` and `study.PNG` share `study.json`, keep the sidecar until you remove the last image with that stem. Update any collection covers and series references in `.curation/`. Include only approved, preview-safe works: anyone with the signed link can read the originals and metadata. Validation checks the schemas and rejects unexpected files, missing pairs, non-approved works, and EXIF GPS data. Review the content yourself too.
 
 ```bash
 ./scripts/manage-seed.sh validate       # offline
