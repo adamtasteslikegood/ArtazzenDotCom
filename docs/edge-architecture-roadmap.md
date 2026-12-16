@@ -172,14 +172,22 @@ unapprove, hide, delete, or collection or series change, FastAPI renders or
 removes every affected page and public preview. It uploads versioned HTML and
 previews, private sidecar JSON and one catalog to a private bucket, then publishes
 an approved-key manifest last. The Worker serves only keys in that manifest and
-sends `/admin` to Railway; a failed publish leaves the previous complete
-manifest active. The end state matches step 3 with one set of templates and no
-data migration. Add SQLite later, when a feature such as search needs queries.
+sends `/admin` to Railway. A failed addition or edit leaves the previous complete
+manifest active. A withdrawal is fail-closed: before it is committed or reported
+successful, publish a new revocation generation for every affected route and
+preview, then purge those cache keys. The Worker checks revocations before both
+cache lookup and bucket access, so a failed snapshot can keep unrelated content
+available from the old manifest without exposing the withdrawn work. Fold the
+revocations into the next complete manifest before removing them. Test this by
+warming page and preview caches, hiding a work, forcing the snapshot upload to
+fail, and verifying both old URLs are unavailable while unrelated works still
+load. The end state matches step 3 with one set of templates and no data
+migration. Add SQLite later, when a feature such as search needs queries.
 
 | Idea                            | What it is                                                                        | The catch                                                                                                                                      | Verdict                                |
 | ------------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
 | A. Stop at step 0               | Cache rules, tiered cache, scanner block, page purge                              | Railway stays the single point of failure; cached pages cover short outages only                                                               | Do first, whatever comes next          |
-| B. Publish public snapshots     | Render or remove affected pages and public assets after every public-state change | Upload versioned outputs, then swap the approved-key manifest last; unapprove, hide and delete must remove routes and previews                 | **Recommended**                        |
+| B. Publish public snapshots     | Render or remove affected pages and public assets after every public-state change | Revoke withdrawals before acknowledgement; upload versioned outputs, then swap the approved-key manifest last                                | **Recommended**                        |
 | C. No database yet              | Sidecar JSON stays the source of truth in the private bucket beside the images    | Publish one catalog plus the public-key manifest; the Worker must never serve private objects, and bucket writes have no registry file lock    | **Recommended, with B**                |
 | D. SQLite that Python can reach | A hosted SQLite such as Turso, or a file copied to the bucket by Litestream       | One more vendor, or a restore on every wake; a Worker cannot query either as cheaply as D1                                                     | Prefer over D1 if the app stays Python |
 | E. Let Cloudflare resize        | Store originals only; Image Transformations makes each size on first request      | Billed per unique size past an allowance; originals must be readable by Cloudflare yet closed to visitors. `TODOS.md` lists it as decision D7  | Cost it before step 2                  |
