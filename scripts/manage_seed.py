@@ -165,6 +165,7 @@ def validate_seed(
     if extra:
         raise ValueError(f"Unexpected or unpaired file: {min(extra)}")
 
+    memberships: dict[str, list[str]] = {name: [] for name in image_names}
     collections = {}
     for registry, kind in seed.EMPTY_REGISTRIES.items():
         path = folder / registry
@@ -186,6 +187,7 @@ def validate_seed(
             for name in item.get("images", []):
                 if not name or name not in image_names:
                     raise ValueError(f"{registry}: missing image {name}")
+                memberships[name].append(item["id"])
 
     for collection in collections.values():
         current = collection["id"]
@@ -196,8 +198,13 @@ def validate_seed(
             seen.add(current)
             current = collections.get(current, {}).get("parent", "")
 
+    # sync_series_mirrors writes one list per sidecar, even for shared stems.
+    mirrors: dict[Path, list[str]] = {}
     for image in images:
         sidecar = image.with_suffix(".json")
+        series = memberships[image.name]
+        if mirrors.setdefault(sidecar, series) != series:
+            raise ValueError(f"{sidecar}: conflicting series memberships")
         if sidecar not in files:
             raise ValueError(f"Missing sidecar: {sidecar}")
         data = read_json(folder / sidecar, "ImageSidecar.schema.json")
