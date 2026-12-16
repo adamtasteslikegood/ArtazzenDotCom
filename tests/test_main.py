@@ -1887,6 +1887,83 @@ def test_seed_start_pulls_only_in_pull_request_environments(monkeypatch):
     assert pulled == ["ArtazzenDotCom-pr-252"]
 
 
+def _run_seed_images(*args, env):
+    """Run scripts/seed_images.py as its own process, as an environment does.
+
+    Under pytest the root logger already has handlers, so main() called here
+    would configure none of its own.
+    """
+    import subprocess
+    import sys
+
+    # Nothing the seeder reads may come from the shell that runs the tests.
+    inherited = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith(("SEED_", "RAILWAY_"))
+    }
+    return subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "seed_images.py"), *args],
+        capture_output=True,
+        check=True,
+        env={**inherited, **env},
+        text=True,
+        timeout=30,
+    )
+
+
+def test_seed_start_logs_info_to_stdout_and_warnings_to_stderr(tmp_path):
+    # Railway marks every stderr line as an error, so a start's routine lines
+    # belong on stdout.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "uvicorn"
+    fake.write_text("#!/bin/sh\necho the app\n")
+    fake.chmod(0o755)
+    result = _run_seed_images(
+        "start",
+        env={
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "PORT": "8080",
+            "IMAGES_DIR": str(tmp_path / "images"),
+            "RAILWAY_ENVIRONMENT_NAME": "ArtazzenDotCom-pr-318",
+            # Not https: the pull fails before it requests anything.
+            "SEED_ARCHIVE_URL": "http://s3.example/seed.tar",
+        },
+    )
+    web_command = _seed_module().procfile_web_command()
+    assert result.stdout == f"INFO:seed_images:Starting: {web_command}\nthe app\n"
+    assert (
+        "WARNING:seed_images:Seed failed, starting without it: "
+        "SEED_ARCHIVE_URL must be an https link\n"
+    ) in result.stderr
+    assert "INFO:" not in result.stderr
+
+
+def test_seed_link_keeps_log_records_off_stdout(tmp_path):
+    # `link | pbcopy` copies stdout, which must be the link alone: for push
+    # and link even an INFO record, here a library's, goes to stderr.
+    stubs = tmp_path / "stubs"
+    (stubs / "botocore").mkdir(parents=True)
+    (stubs / "botocore" / "__init__.py").write_text("")
+    (stubs / "botocore" / "config.py").write_text(
+        "class Config:\n    def __init__(self, **settings):\n        pass\n"
+    )
+    (stubs / "boto3.py").write_text(
+        "import logging\n"
+        "class _Client:\n"
+        "    def head_object(self, **params):\n"
+        "        logging.getLogger('botocore').info('Found credentials')\n"
+        "    def generate_presigned_url(self, *args, **params):\n"
+        f"        return {SEED_LINK!r}\n"
+        "def client(*args, **settings):\n"
+        "    return _Client()\n"
+    )
+    result = _run_seed_images("link", env={**SEED_ENV, "PYTHONPATH": str(stubs)})
+    assert result.stdout == SEED_LINK + "\n"
+    assert "INFO:botocore:Found credentials\n" in result.stderr
+
+
 def test_railway_iac_replaces_legacy_config():
     # Config as Code is gone; Railway would still auto-detect a root file.
     assert not (REPO_ROOT / "railway.json").exists()
