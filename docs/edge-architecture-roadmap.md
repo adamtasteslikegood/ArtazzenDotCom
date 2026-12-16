@@ -149,9 +149,15 @@ Railway sleeps a service after about 10 minutes without outbound traffic.
 
 - **No stray request may reach it.** Every answer is outbound traffic, so
   scanners, public pages and images must all stop at Cloudflare.
-- **Nothing inside may call out on a timer.** A failed AI request is retried up to
-  5 times, at least 60 seconds apart, and error reporting may send heartbeats.
-  Calls over Railway's private network count too.
+- **Nothing inside may call out on a timer.** Retryable AI failures that leave
+  fields empty may retry according to the deployed `AI_MAX_RETRIES` and
+  `AI_RETRY_DELAY_SECONDS` values (defaults: 5 retries and 60 seconds; the delay
+  has a 5-second minimum). Timeouts and incomplete responses remain blocked
+  while their request settings are unchanged, and disabled AI or a missing key
+  also prevents later dispatches. Before enabling sleep, inspect the deployed
+  values and exercise one retryable and one blocked failure while watching
+  outbound traffic. Error reporting may send heartbeats, and calls over
+  Railway's private network count too.
 - **Waking must be fast and lose nothing.** Each start validates and migrates
   sidecars, ensures the registry files exist, migrates legacy collections and
   re-syncs series mirrors. It does not run the full registry schema and
