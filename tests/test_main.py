@@ -1915,8 +1915,13 @@ def _railway_iac_start_command() -> str:
     source = (REPO_ROOT / ".railway" / "railway.ts").read_text()
     match = re.search(r"const SEEDING_START_COMMAND =\n(.*?);\n", source, re.DOTALL)
     assert match, "SEEDING_START_COMMAND not found in .railway/railway.ts"
-    parts = re.findall(r"'((?:[^'\\]|\\.)*)'", match.group(1))
-    return "".join(part.replace("\\'", "'") for part in parts)
+    # Concatenated single- or double-quoted JS string literals (Prettier may
+    # pick either quote style).
+    literal = r"'((?:[^'\\]|\\.)*)'" + "|" + r'"((?:[^"\\]|\\.)*)"'
+    parts = re.findall(literal, match.group(1))
+    return "".join(
+        re.sub(r"\\(.)", r"\1", single or double) for single, double in parts
+    )
 
 
 def test_railway_iac_start_command_falls_back_to_the_procfile(tmp_path):
