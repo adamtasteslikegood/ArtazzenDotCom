@@ -271,6 +271,29 @@ def test_shared_sidecar_round_trip_checks_both_images(bucket, tmp_path):
     assert bucket.writes == 1
 
 
+def test_shared_sidecar_requires_identical_series_memberships(bucket, tmp_path):
+    assert manage.main(["download"]) == 0
+    folder = tmp_path / "images"
+    Image.new("RGB", (4, 4)).save(folder / "keep.jpg")
+    collections = [{"id": "one", "title": "One"}]
+    series = {
+        "id": "set",
+        "title": "Set",
+        "collection": "one",
+        "images": ["keep.jpg"],
+    }
+    write_registries(folder, collections, [series])
+    assert manage.main(["validate"]) == 1
+    assert manage.main(["publish", "--yes"]) == 1
+    assert bucket.writes == 0
+
+    series["images"].append("keep.png")
+    write_registries(folder, collections, [series])
+    assert manage.main(["validate"]) == 0
+    assert manage.main(["publish", "--yes"]) == 0
+    assert bucket.writes == 1
+
+
 def test_gps_blocks_publication(bucket, monkeypatch, capsys):
     assert manage.main(["download"]) == 0
     monkeypatch.setattr(

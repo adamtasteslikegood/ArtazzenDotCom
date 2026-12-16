@@ -21,7 +21,8 @@ from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageCms, ImageOps
 from starlette import status
-from starlette.types import Scope
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app import config, sidecars
 
@@ -37,13 +38,16 @@ CACHE_UNVERSIONED = "public, max-age=3600"
 NO_STORE = {"Cache-Control": "no-store"}
 # Every public page and the sitemap share this tag, so one purge drops them all.
 PAGES_TAG = "pages"
+
 # Longest the edge keeps a page. A purge follows every catalog change, so this
 # only bounds how long a page stays stale after a purge that failed.
 PAGE_EDGE_SECONDS = 7 * 86400
 PAGE_EDGE_SECONDS_NO_PURGE = 300
 # Cloudflare's Free plan allows 5 tag purges a minute, across the account, and
 # 100 tags in one. Purges wait PURGE_SETTLE so one admin action's tags share a
-# request, and requests are at least PURGE_INTERVAL apart.
+# request, and requests are at least PURGE_INTERVAL apart. Each tag is purged
+# again in a later request: a response built before the change can reach the edge
+# after the first purge, and would otherwise stay there until the next change.
 PURGE_SETTLE = 1.0
 PURGE_INTERVAL = 15.0
 PURGE_BATCH = 100
@@ -83,6 +87,59 @@ def cache_tag(filename: str) -> str:
     """Cloudflare cache tag shared by an image and its derivatives."""
     digest = hashlib.sha1(filename.encode(), usedforsecurity=False).hexdigest()
     return f"img-{digest[:16]}"
+
+
+# The response tag isn't known at request start. Record only invalidations
+# (never arbitrary requested URLs), independently of the two purge timers.
+_generation_lock = threading.Lock()
+_generation = 0
+_invalidated_at: dict[str, int] = {}
+
+
+def _invalidate(tag: str) -> None:
+    global _generation
+    with _generation_lock:
+        _generation += 1
+        _invalidated_at[tag] = _generation
+
+
+class CacheTagMiddleware:
+    """Guard public pages, the sitemap and images across local invalidations."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        with _generation_lock:
+            started = _generation
+        sent_tag: str | None = None
+
+        def invalidated(tag: str) -> bool:
+            with _generation_lock:
+                return _invalidated_at.get(tag, 0) > started
+
+        async def send_checked(message: Message) -> None:
+            nonlocal sent_tag
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                tag = headers.get("Cache-Tag")
+                if tag and invalidated(tag):
+                    headers["Cache-Control"] = "no-store"
+                    del headers["Cache-Tag"]
+                else:
+                    sent_tag = tag
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_checked)
+        finally:
+            # Once headers have gone out, purge after the body drains. Don't
+            # advance the generation again: a late send isn't a new mutation.
+            if sent_tag and invalidated(sent_tag) and purge_configured():
+                _queue_purge(sent_tag, sent_tag)
 
 
 def page_headers() -> dict[str, str]:
@@ -212,6 +269,21 @@ def derivative_url(filename: str, width: int) -> str:
     return placeholder_url()
 
 
+def cover_urls(filename: str) -> dict[str, str]:
+    """Offer only fresh cover candidates, once per actual pixel width."""
+    source = sidecars._resolve_image_path(filename)
+    widths = _built_widths(source, _signature(source))
+    candidates: dict[int, str] = {}
+    for width in (config.THUMB_WIDTH, config.DISPLAY_WIDTH):
+        if asset := _fresh_asset(filename, width, widths):
+            path, actual = asset
+            candidates.setdefault(actual, _derived_url(path))
+    return {
+        "cover_url": next(iter(candidates.values()), None) or placeholder_url(),
+        "cover_srcset": ", ".join(f"{url} {w}w" for w, url in candidates.items()),
+    }
+
+
 def largest_url(filename: str) -> str:
     source = sidecars._resolve_image_path(filename)
     for width in (config.LARGE_WIDTH, config.DISPLAY_WIDTH):
@@ -284,11 +356,12 @@ def admin_url(filename: str, width: int | None = None) -> str:
 
 
 def admin_gallery() -> list[dict[str, Any]]:
-    """Keep dashboard and refresh previews behind admin authentication."""
+    """Mobile loads the approved gallery URL anonymously; admin previews require auth."""
     rows = sidecars.get_artwork_files(status_filter="approved")
     for row in rows:
-        row["url"] = admin_url(row["name"])
+        row["url"] = largest_url(row["name"])
         row["thumb_url"] = admin_url(row["name"], config.THUMB_WIDTH)
+        row["display_url"] = admin_url(row["name"], config.DISPLAY_WIDTH)
     return rows
 
 
@@ -635,6 +708,7 @@ def purge_configured() -> bool:
 _purge_lock = threading.Lock()
 _purge_sending = threading.Lock()  # one request at a time; shutdown waits its turn
 _purge_pending: dict[str, str] = {}  # cache tag -> what it is, for the log
+_purge_repeat: dict[str, str] = {}  # tags sent once, waiting for their second purge
 _purge_timer: threading.Timer | None = None
 _purge_sent_at = float("-inf")
 
@@ -655,8 +729,12 @@ def _queue_purge(tag: str, what: str) -> None:
             _arm_purge()
 
 
-def _take_purge_batch(*, rearm: bool) -> dict[str, str]:
-    """Claim the next request's tags; with `rearm`, schedule the rest."""
+def _take_purge_batch(*, final: bool) -> dict[str, str]:
+    """Claim the next request's tags and, unless `final`, schedule what is left.
+
+    New tags go first and are kept for a second purge; `final` skips that,
+    because nothing is being served any more.
+    """
     global _purge_timer, _purge_sent_at
     with _purge_lock:
         if _purge_timer is not None:
@@ -664,13 +742,20 @@ def _take_purge_batch(*, rearm: bool) -> dict[str, str]:
             _purge_timer = None
         if not purge_configured():
             return {}
-        batch = {
+        first = {
             tag: _purge_pending.pop(tag) for tag in sorted(_purge_pending)[:PURGE_BATCH]
         }
+        again = {
+            tag: _purge_repeat.pop(tag)
+            for tag in sorted(_purge_repeat)[: PURGE_BATCH - len(first)]
+        }
+        batch = first | again
         if batch:
             _purge_sent_at = time.monotonic()
-        if rearm and _purge_pending:
-            _arm_purge()
+        if not final:
+            _purge_repeat.update(first)
+            if _purge_pending or _purge_repeat:
+                _arm_purge()
         return batch
 
 
@@ -685,7 +770,7 @@ def flush_purges(*, drain: bool = False) -> None:
     not one per request.
     """
     with _purge_sending:
-        while batch := _take_purge_batch(rearm=not drain):
+        while batch := _take_purge_batch(final=drain):
             try:
                 response = httpx.post(
                     "https://api.cloudflare.com/client/v4/zones/"
@@ -713,10 +798,12 @@ def purge_public(filename: str) -> None:
 
     Called after an image stops being public.
     """
+    tag = cache_tag(filename)
+    _invalidate(tag)
     if not purge_configured():
         logger.info("CDN purge skipped for %s: Cloudflare is not configured", filename)
         return
-    _queue_purge(cache_tag(filename), filename)
+    _queue_purge(tag, filename)
 
 
 def purge_pages() -> None:
@@ -726,5 +813,6 @@ def purge_pages() -> None:
     never blocks. Image and page purges share one queue, so the last change is
     always purged and a busy curating session stays inside Cloudflare's limit.
     """
+    _invalidate(PAGES_TAG)
     if purge_configured():
         _queue_purge(PAGES_TAG, "public pages")

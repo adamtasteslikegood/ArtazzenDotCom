@@ -51,6 +51,7 @@ def create_app() -> FastAPI:
     app.mount("/static", media.VersionedStaticFiles(), name="static")
     app.mount(config.IMAGES_URL_PREFIX, media.PublicImageFiles(), name="images")
     app.add_middleware(_SecurityHeadersMiddleware)
+    app.add_middleware(media.CacheTagMiddleware)
     app.include_router(admin_router)
     app.include_router(public_router)
     return app
