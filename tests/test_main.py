@@ -5205,6 +5205,45 @@ def test_response_after_reapproval_does_not_keep_a_withdrawal_ticket(
     assert not media._image_streams
 
 
+@pytest.mark.parametrize("ack", [{"success": True}, {"success": False}])
+def test_late_ack_keeps_record_for_an_unrecorded_late_purge(tmp_path, monkeypatch, ack):
+    import httpx
+
+    root = _make_curation_root(tmp_path, monkeypatch)
+    tag = media.cache_tag("a.jpg")
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    post = media.httpx.post
+    with media.withdrawing(["a.jpg"]):
+        pass
+    timers[0].function()
+    ticket = _outstanding(root)[tag]
+    record = media._record_purges
+
+    def full_disk(tags):
+        raise OSError("disk full")
+
+    def delayed_ack(url, **kwargs):
+        # An older body drains while the repeat is in flight, and its own
+        # late purge cannot be recorded.
+        monkeypatch.setattr(media, "_record_purges", full_disk)
+        media._requeue_image(tag)
+        monkeypatch.setattr(media, "_record_purges", record)
+        calls.append((url, kwargs))
+        return httpx.Response(200, json=ack, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(media.httpx, "post", delayed_ack)
+    timers[1].function()
+    # A forced stop here must still leave the withdrawal to replay.
+    assert _outstanding(root) == {tag: ticket}
+    monkeypatch.setattr(media.httpx, "post", post)
+    timers[2].function()
+    timers[3].function()
+    assert len(calls) == len(timers) == 4
+    assert all(c[1]["json"] == {"tags": [tag]} for c in calls)
+    assert not _outstanding(root)
+
+
 def test_unconfirmed_purge_without_a_ticket_is_retried(monkeypatch):
     import httpx
 

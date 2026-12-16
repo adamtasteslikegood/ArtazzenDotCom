@@ -844,14 +844,32 @@ def _confirm_purges(batch: dict[str, _Purge]) -> None:
                 and pending.get(tag) == work.ticket
                 and streams.get(tag, work.since) >= work.since
             ):
-                del pending[tag]
+                with _purge_lock:
+                    if not _hand_over(tag, work):
+                        del pending[tag]
         sidecars._atomic_write_json(_purge_journal(), pending)
+
+
+def _hand_over(tag: str, work: _Purge) -> bool:
+    """Whether newer work for `tag` was queued while `work` was being sent.
+
+    Newer work that could not record its own ticket (a late purge after a
+    failed journal write) takes over this one, so the record on disk lasts
+    until that work is confirmed. Call with `_purge_lock` held.
+    """
+    for queue in (_purge_pending, _purge_repeat):
+        if newer := queue.get(tag):
+            if newer.ticket is None and work.ticket:
+                queue[tag] = newer._replace(ticket=work.ticket)
+            return True
+    return False
 
 
 def _retry_images(batch: dict[str, _Purge]) -> None:
     with _purge_lock:
-        for tag in batch.keys() - _purge_pending.keys() - {PAGES_TAG}:
-            _purge_repeat.setdefault(tag, batch[tag])
+        for tag, work in batch.items():
+            if tag != PAGES_TAG and not _hand_over(tag, work):
+                _purge_repeat[tag] = work
         if _purge_repeat and _purge_timer is None:
             _arm_purge()
 
