@@ -5841,6 +5841,32 @@ def test_shutdown_drains_every_queued_batch_until_one_fails(monkeypatch):
     assert len(failed) == 1  # one timeout at most, however much is queued
 
 
+def test_shutdown_continues_after_journal_confirmation_fails(monkeypatch):
+    first = media._Purge("recorded image", "ticket")
+    second = media._Purge("unrecorded late image")
+    batches = iter(
+        [
+            {"img-0000000000000000": first},
+            {"img-1111111111111111": second},
+            {},
+        ]
+    )
+    calls = []
+    _configure_purge(monkeypatch, calls)
+    monkeypatch.setattr(media, "_take_purge_batch", lambda *, final: next(batches))
+
+    def unwritable_journal(batch):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(media, "_confirm_purges", unwritable_journal)
+    media.flush_purges(drain=True)
+
+    assert [kwargs["json"] for _, kwargs in calls] == [
+        {"tags": ["img-0000000000000000"]},
+        {"tags": ["img-1111111111111111"]},
+    ]
+
+
 def test_shutdown_waits_for_a_purge_the_timer_is_still_sending(monkeypatch):
     import httpx
 

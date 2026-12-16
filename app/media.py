@@ -954,8 +954,6 @@ def flush_purges(*, drain: bool = False) -> None:
                 result = response.json()
                 if not isinstance(result, dict) or result.get("success") is not True:
                     raise ValueError("Cloudflare did not confirm the purge")
-                if any(work.ticket for work in batch.values()):
-                    _confirm_purges(batch)
             except (httpx.HTTPError, OSError, ValueError) as exc:
                 logger.warning(
                     "CDN purge failed for %s: %s",
@@ -965,6 +963,21 @@ def flush_purges(*, drain: bool = False) -> None:
                 if not drain:
                     _retry_images(batch)
                 return
+            try:
+                if any(work.ticket for work in batch.values()):
+                    _confirm_purges(batch)
+            except (OSError, ValueError) as exc:
+                # Cloudflare already confirmed this request. Keep the journal
+                # entry to replay, but do not let a local storage error strand
+                # later in-memory work during the final shutdown drain.
+                logger.warning(
+                    "Cannot confirm successful CDN purge for %s: %s",
+                    ", ".join(work.what for work in batch.values()),
+                    exc,
+                )
+                if not drain:
+                    _retry_images(batch)
+                    return
             if not drain:
                 return
 
