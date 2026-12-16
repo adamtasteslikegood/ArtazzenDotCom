@@ -5301,6 +5301,64 @@ async def test_disconnected_image_response_still_requeues_its_late_purge(
     assert not _outstanding(root)
 
 
+@pytest.mark.asyncio
+async def test_native_cancellation_keeps_stream_until_requeue_finishes(
+    tmp_path, monkeypatch
+):
+    from starlette.responses import Response
+
+    root = _make_curation_root(tmp_path, monkeypatch)
+    tag = media.cache_tag("a.jpg")
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    image = Response(
+        b"old", headers={"Cache-Tag": tag, "Cache-Control": media.CACHE_IMMUTABLE}
+    )
+    started = threading.Event()
+    release = threading.Event()
+    requeue = media._requeue_image
+
+    def blocked_requeue(value):
+        started.set()
+        assert release.wait(5)
+        requeue(value)
+
+    monkeypatch.setattr(media, "_requeue_image", blocked_requeue)
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            with media.withdrawing(["a.jpg"]):
+                pass
+            timers[0].function()
+            timers[1].function()
+            assert tag in _outstanding(root)
+
+    request = asyncio.create_task(
+        media.CacheTagMiddleware(image)({"type": "http"}, None, send)
+    )
+    assert await asyncio.to_thread(started.wait, 5)
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+
+    # The worker still owns the stream registration, so an acknowledgement
+    # cannot clear the old ticket before the replacement purge is queued.
+    assert tag in media._image_streams
+    assert tag in _outstanding(root)
+
+    release.set()
+    for _ in range(100):
+        if not media._image_streams:
+            break
+        await asyncio.sleep(0.01)
+    assert not media._image_streams
+    assert len(timers) == 3
+    timers[2].function()
+    timers[3].function()
+    assert len(calls) == 4
+    assert not _outstanding(root)
+
+
 def test_unconfirmed_purge_without_a_ticket_is_retried(monkeypatch):
     import httpx
 

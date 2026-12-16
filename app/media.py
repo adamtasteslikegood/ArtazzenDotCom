@@ -1,5 +1,6 @@
 """Public image URLs, cache headers, artwork derivatives, and CDN purge."""
 
+import asyncio
 import atexit
 import hashlib
 import logging
@@ -111,6 +112,21 @@ def _invalidate(tag: str) -> int:
         return _generation
 
 
+def _release_image_stream(tag: str, started: int) -> None:
+    with _generation_lock:
+        _image_streams[tag].remove(started)
+        if not _image_streams[tag]:
+            del _image_streams[tag]
+
+
+def _requeue_image_and_release(tag: str, started: int) -> None:
+    """Keep the old response registered until its replacement purge is queued."""
+    try:
+        _requeue_image(tag)
+    finally:
+        _release_image_stream(tag, started)
+
+
 class CacheTagMiddleware:
     """Guard public pages, the sitemap and images across local invalidations."""
 
@@ -125,6 +141,7 @@ class CacheTagMiddleware:
             started = _generation
         sent_tag: str | None = None
         streaming: str | None = None
+        delegated_stream = False
 
         def invalidated(tag: str) -> bool:
             with _generation_lock:
@@ -157,15 +174,20 @@ class CacheTagMiddleware:
                     if sent_tag == PAGES_TAG:
                         _queue_purge(sent_tag, "public pages")
                     else:
-                        # A disconnect must not skip the only durable record.
+                        # Delegate stream cleanup to the worker. Native asyncio
+                        # cancellation can escape an AnyIO shield while a thread
+                        # continues, so the request task must not unregister it.
+                        requeue = asyncio.create_task(
+                            anyio.to_thread.run_sync(
+                                _requeue_image_and_release, sent_tag, started
+                            )
+                        )
+                        delegated_stream = True
                         with anyio.CancelScope(shield=True):
-                            await anyio.to_thread.run_sync(_requeue_image, sent_tag)
+                            await asyncio.shield(requeue)
             finally:
-                if streaming:
-                    with _generation_lock:
-                        _image_streams[streaming].remove(started)
-                        if not _image_streams[streaming]:
-                            del _image_streams[streaming]
+                if streaming and not delegated_stream:
+                    _release_image_stream(streaming, started)
 
 
 def page_headers() -> dict[str, str]:
