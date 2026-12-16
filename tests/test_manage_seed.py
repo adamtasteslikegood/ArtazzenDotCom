@@ -105,6 +105,27 @@ def test_stale_machine_cannot_replace_new_seed(bucket, capsys):
     assert bucket.writes == 0
 
 
+def test_publish_conflict_explains_recovery_without_leaking_details(
+    bucket, monkeypatch, capsys
+):
+    assert manage.main(["download"]) == 0
+
+    class Conflict(Exception):
+        def __init__(self, message):
+            super().__init__(message)
+            self.response = {"ResponseMetadata": {"HTTPStatusCode": 412}}
+
+    def conflict(**kwargs):
+        raise Conflict("private signed request")
+
+    monkeypatch.setattr(bucket, "put_object", conflict)
+    assert manage.main(["publish", "--yes"]) == 1
+    output = capsys.readouterr()
+    assert "Remote seed changed. Download to a new --dir and reconcile." in output.err
+    assert "private signed request" not in output.err + output.out
+    assert bucket.writes == 0
+
+
 def test_capture_rejects_a_file_replaced_after_validation(
     bucket, tmp_path, monkeypatch
 ):
