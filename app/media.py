@@ -21,7 +21,8 @@ from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageCms, ImageOps
 from starlette import status
-from starlette.types import Scope
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app import config, sidecars
 
@@ -37,6 +38,7 @@ CACHE_UNVERSIONED = "public, max-age=3600"
 NO_STORE = {"Cache-Control": "no-store"}
 # Every public page and the sitemap share this tag, so one purge drops them all.
 PAGES_TAG = "pages"
+_page_generation = object()  # replaced on each local catalog invalidation
 # Longest the edge keeps a page. A purge follows every catalog change, so this
 # only bounds how long a page stays stale after a purge that failed.
 PAGE_EDGE_SECONDS = 7 * 86400
@@ -85,6 +87,44 @@ def cache_tag(filename: str) -> str:
     """Cloudflare cache tag shared by an image and its derivatives."""
     digest = hashlib.sha1(filename.encode(), usedforsecurity=False).hexdigest()
     return f"img-{digest[:16]}"
+
+
+class PageCacheMiddleware:
+    """Guard tagged HTML and sitemap responses across catalog changes."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        generation = _page_generation
+        sent_cacheable_page = False
+
+        async def send_checked(message: Message) -> None:
+            nonlocal sent_cacheable_page
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                if headers.get("Cache-Tag") == PAGES_TAG:
+                    if generation is not _page_generation:
+                        headers["Cache-Control"] = "no-store"
+                        del headers["Cache-Tag"]
+                    else:
+                        sent_cacheable_page = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_checked)
+        finally:
+            # Once headers have gone out, purge after the body drains. Don't
+            # advance the generation again: a late send isn't a new mutation.
+            if (
+                sent_cacheable_page
+                and generation is not _page_generation
+                and purge_configured()
+            ):
+                _queue_purge(PAGES_TAG, "public pages")
 
 
 def page_headers() -> dict[str, str]:
@@ -214,6 +254,21 @@ def derivative_url(filename: str, width: int) -> str:
     return placeholder_url()
 
 
+def cover_urls(filename: str) -> dict[str, str]:
+    """Offer only fresh cover candidates, once per actual pixel width."""
+    source = sidecars._resolve_image_path(filename)
+    widths = _built_widths(source, _signature(source))
+    candidates: dict[int, str] = {}
+    for width in (config.THUMB_WIDTH, config.DISPLAY_WIDTH):
+        if asset := _fresh_asset(filename, width, widths):
+            path, actual = asset
+            candidates.setdefault(actual, _derived_url(path))
+    return {
+        "cover_url": next(iter(candidates.values()), None) or placeholder_url(),
+        "cover_srcset": ", ".join(f"{url} {w}w" for w, url in candidates.items()),
+    }
+
+
 def largest_url(filename: str) -> str:
     source = sidecars._resolve_image_path(filename)
     for width in (config.LARGE_WIDTH, config.DISPLAY_WIDTH):
@@ -286,10 +341,10 @@ def admin_url(filename: str, width: int | None = None) -> str:
 
 
 def admin_gallery() -> list[dict[str, Any]]:
-    """Keep dashboard and refresh previews behind admin authentication."""
+    """Mobile loads the approved gallery URL anonymously; admin previews require auth."""
     rows = sidecars.get_artwork_files(status_filter="approved")
     for row in rows:
-        row["url"] = admin_url(row["name"])
+        row["url"] = largest_url(row["name"])
         row["thumb_url"] = admin_url(row["name"], config.THUMB_WIDTH)
         row["display_url"] = admin_url(row["name"], config.DISPLAY_WIDTH)
     return rows
@@ -741,5 +796,7 @@ def purge_pages() -> None:
     never blocks. Image and page purges share one queue, so the last change is
     always purged and a busy curating session stays inside Cloudflare's limit.
     """
+    global _page_generation
+    _page_generation = object()
     if purge_configured():
         _queue_purge(PAGES_TAG, "public pages")

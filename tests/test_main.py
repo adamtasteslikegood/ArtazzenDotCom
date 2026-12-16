@@ -2101,6 +2101,8 @@ def test_seed_script_help_and_usage_errors(tmp_path):
         assert result.returncode == 0
         assert result.stdout.startswith("Usage:")
         assert "--from-archive" in result.stdout
+        assert "scripts/manage-seed.sh" in result.stdout
+        assert "seed_images.py push" not in result.stdout
         assert calls == []
     for bad in (
         [],
@@ -4665,13 +4667,32 @@ def test_public_misses_are_read_only_and_admin_reconcile_repairs(
     for path in ("/admin", "/admin/review"):
         assert media.admin_url("a.jpg", 480) in authed_client.get(path).text
     row = authed_client.get("/admin/api/new-files").json()["gallery"][0]
-    assert row["url"] == media.admin_url("a.jpg")
+    assert row["url"] == placeholder
     assert row["display_url"] == media.admin_url("a.jpg", 1600)
     assert authed_client.get(row["thumb_url"]).content == source.read_bytes()
     assert authed_client.post("/admin/reconcile").status_code == 202
     authed_client.portal.call(intake.idle)
     assert placeholder not in authed_client.get("/artwork/a.jpg").text
     assert ".1600.webp" in authed_client.get("/sitemap.xml").text
+
+
+def test_mobile_gallery_url_needs_no_admin_credentials(
+    authed_client, tmp_path, monkeypatch
+):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(root, "a.jpg")
+    _add_real_image(root, "pending.jpg", status="pending")
+    media.ensure_derivatives(root / "a.jpg")
+    (row,) = authed_client.get("/admin/api/new-files").json()["gallery"]
+    assert row["url"] == media.largest_url("a.jpg")
+    assert row["thumb_url"] == media.admin_url("a.jpg", 480)
+    assert row["display_url"] == media.admin_url("a.jpg", 1600)
+    authed_client.headers.pop("Authorization")
+    image = authed_client.get(row["url"])
+    assert image.status_code == 200
+    assert image.headers["content-type"] == "image/webp"
+    for field in ("thumb_url", "display_url"):
+        assert authed_client.get(row[field]).status_code == 401
 
 
 def test_public_derivative_is_immutable_webp(client, tmp_path, monkeypatch):
@@ -5084,6 +5105,70 @@ def test_public_pages_are_edge_cacheable_under_one_tag(client, tmp_path, monkeyp
             response.headers["cache-control"] == "public, max-age=0, s-maxage=604800"
         ), path
         assert response.headers["cache-tag"] == media.PAGES_TAG, path
+
+
+@pytest.mark.parametrize("path", ["/", "/sitemap.xml"])
+def test_render_spanning_both_purges_is_not_cacheable(
+    authed_client, tmp_path, monkeypatch, path
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    authed_client.portal.call(app.state.intake.idle)
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(root, "withdrawn.jpg")
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    read = gallery_app.sidecars.get_artwork_files
+    captured = threading.Event()
+    release = threading.Event()
+
+    def slow_read(**kwargs):
+        rows = read(**kwargs)
+        if not captured.is_set():
+            captured.set()
+            assert release.wait(10)
+        return rows
+
+    monkeypatch.setattr(gallery_app.sidecars, "get_artwork_files", slow_read)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(authed_client.get, path)
+        try:
+            assert captured.wait(5)
+            assert authed_client.post("/admin/unapprove/withdrawn.jpg").is_success
+            timers[0].function()
+            timers[1].function()
+            assert len(calls) == 2
+        finally:
+            release.set()
+        stale = future.result()
+
+    assert "withdrawn.jpg" in stale.text
+    assert stale.headers["cache-control"] == "no-store"
+    assert "cache-tag" not in stale.headers
+    fresh = authed_client.get(path)
+    assert "withdrawn.jpg" not in fresh.text
+    assert fresh.headers["cache-tag"] == media.PAGES_TAG
+
+
+@pytest.mark.asyncio
+async def test_page_sent_across_a_change_is_purged_after_the_body(monkeypatch):
+    from starlette.responses import Response
+
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            # Headers are already committed. Simulate a stalled final send.
+            media.purge_pages()
+            timers[0].function()
+            timers[1].function()
+            assert len(timers) == 2
+
+    page = Response("old", headers=media.page_headers())
+    await media.PageCacheMiddleware(page)({"type": "http"}, None, send)
+    timers[2].function()
+    assert calls[2][1]["json"] == {"tags": [media.PAGES_TAG]}
 
 
 def test_public_pages_leave_the_edge_soon_without_purge(client, tmp_path, monkeypatch):
@@ -5644,10 +5729,11 @@ def test_join_page_has_no_placeholder_copy(tmp_path, monkeypatch, paylink):
     assert ("Checkout is handled securely" in visible) is bool(paylink)
 
 
-def test_collection_cards_offer_a_larger_cover(tmp_path, monkeypatch):
-    _curation_fixture(tmp_path, monkeypatch)
-    with TestClient(app) as c:
-        page = c.get("/collections").text
+def test_collection_cards_offer_a_larger_cover(client, tmp_path, monkeypatch):
+    root = _curation_fixture(tmp_path, monkeypatch)
+    _add_real_image(root, "a.jpg", collections=["flora"])
+    media.ensure_derivatives(root / "a.jpg")
+    page = client.get("/collections").text
     srcset = re.search(r'srcset="([^"]+)"', page).group(1)
     assert " 480w, " in srcset
     assert srcset.endswith(" 1600w")
@@ -5656,6 +5742,28 @@ def test_collection_cards_offer_a_larger_cover(tmp_path, monkeypatch):
         "cover_url": "",
         "cover_srcset": "",
     }
+
+
+@pytest.mark.parametrize("damaged, remaining", [(1600, 480), (480, 1600)])
+def test_collection_covers_only_offer_fresh_candidates(
+    client, tmp_path, monkeypatch, damaged, remaining
+):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(root, "cover.jpg", size=(800, 400))
+    media.ensure_derivatives(root / "cover.jpg")
+    gallery_app.curation.upsert_collection(
+        {"id": "flora", "title": "Flora", "cover": "cover.jpg"}
+    )
+    media.derivative_path("cover.jpg", damaged).write_bytes(b"broken")
+    page = client.get("/collections").text
+    url = media.derivative_url("cover.jpg", remaining)
+    assert f'src="{url}"' in page
+    assert f'srcset="{url} {min(remaining, 800)}w"' in page
+
+    media.derivative_path("cover.jpg", remaining).unlink()
+    page = client.get("/collections").text
+    assert f'src="{media.placeholder_url()}"' in page
+    assert "srcset=" not in page
 
 
 def test_join_feature_uses_configured_artwork(tmp_path, monkeypatch):
