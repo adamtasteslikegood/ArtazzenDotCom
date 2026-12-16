@@ -5,7 +5,7 @@
 >
 > Update 2026-12-14: PR #308 (`159b903`, `dev` only) implemented the delivery changes in A1 and A3–A5 and A2's first-frame stills and tests. The Part A checklist is historical; `derivatives --check`, `CONTENT_SIGNAL`, `purge-originals` and production cutover remain outstanding.
 >
-> Update 2026-12-16: the private-originals release (0.7.0) is in production; purging the old edge copies is still outstanding. PR #328 implements A6 with the decision 5 values as the default when `CONTENT_SIGNAL` is unset; empty still sends neither. Progress is tracked in the [edge roadmap](../../edge-architecture-roadmap.md).
+> Update 2026-12-16: the private-originals release (0.7.0) is in production, and the old edge copies were purged the same day. PR #328 implements A6 with the decision 5 values as the default when `CONTENT_SIGNAL` is unset; empty still sends neither. Progress is tracked in the [edge roadmap](../../edge-architecture-roadmap.md).
 
 **Goal:** The public site serves only resized copies of each artwork. Full-size originals are reachable only through the authenticated admin. Cloudflare's AI-crawler controls then enforce what `robots.txt` already declares.
 

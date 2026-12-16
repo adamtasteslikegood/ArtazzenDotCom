@@ -14,20 +14,21 @@ its volume and sleep. The application's internal layers are a separate plan:
 
 ## Progress on step 0
 
-| Part                                                | State                                                                                                          |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Smart Tiered Cache                                  | On since 2026-12-14                                                                                            |
-| Scanner block (WAF custom rules)                    | On since 2026-12-15; see [The scanner rules](#the-scanner-rules)                                               |
-| Cache headers, `Cache-Tag: pages`, purge on changes | In production since 0.7.0 (2026-12-16)                                                                         |
-| Purge everything once after 0.7.0                   | Not done on 2026-12-16: images cached before the release were still served. Old copies of originals may be too |
-| Cache Rule for public pages                         | Not created; ready to add after the purge below                                                                |
-| AI policy (`Content-Signal`)                        | PR #328. After it reaches production, purge everything once more                                               |
-| Measure for a week                                  | After the Cache Rule                                                                                           |
+| Part                                                | State                                                                |
+| --------------------------------------------------- | -------------------------------------------------------------------- |
+| Smart Tiered Cache                                  | On since 2026-12-14                                                  |
+| Scanner block (WAF custom rules)                    | On since 2026-12-15; see [The scanner rules](#the-scanner-rules)     |
+| Cache headers, `Cache-Tag: pages`, purge on changes | In production since 0.7.0 (2026-12-16)                               |
+| Purge everything once after 0.7.0                   | Done 2026-12-16; no preview image cached before the release was left |
+| Cache Rule for public pages                         | On since 2026-12-16; see below                                       |
+| AI policy (`Content-Signal`)                        | In 0.8.0. After it reaches production, purge everything once more    |
+| Measure for a week                                  | Started 2026-12-16                                                   |
 
-The Cache Rule must match the public paths only, never `/admin`, and leave both
-Edge TTL and Browser TTL on "respect origin". The Browser TTL part matters: the
-zone's default of 4 hours replaces the app's `max-age=0` on artwork pages today,
-so a visitor's browser can show an old page for that long after an edit. Details are in `CLAUDE.md` under
+The Cache Rule matches `/`, `/collections`, `/join`, `/sitemap.xml` and
+everything under `/collections/` and `/artwork/` on `artazzen.com`, never
+`/admin`. Both TTLs follow the app's headers, and a response without a
+`Cache-Control` header is not cached. **A new public page must be added to the
+rule**, or it will keep going to Railway. Details are in `CLAUDE.md` under
 "Cloudflare cache purge".
 
 ## Where we started: 7 to 14 December 2026
