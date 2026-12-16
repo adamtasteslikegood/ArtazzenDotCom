@@ -67,10 +67,12 @@ Before the first plan:
    `MY_OPENAI_API_KEY`). Every pull-request environment copies them and runs
    that branch's code with them, so they should be preview values (a shared
    test admin password, a limited or unset OpenAI key), not production's. The
-   bucket keys (`AWS_*`, `S3_BUCKET_NAME`) and `OPENAI_API_KEY` are not
-   declared for this environment and should stay off it. This file does not
-   set or copy any value: `preserve()` keeps whatever the environment already
-   holds.
+   seven names this file leaves off the preview base (bucket keys,
+   `OPENAI_API_KEY`, `OPENAI_IMAGE_METADATA_TEMPERATURE`) must also be absent
+   from it before the first plan, because a plan rejects a variable the file
+   does not declare. `railway variables` lists what is there; they were
+   absent on 2026-12-16. This file does not set or copy any value:
+   `preserve()` keeps whatever the environment already holds.
 
 Then, from the repository root, with the Railway CLI logged in. The pinned
 SDK needs Railway CLI 5.42.1 or newer, because the IaC engine now ships in the
