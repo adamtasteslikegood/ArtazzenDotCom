@@ -1,7 +1,7 @@
 # Edge Architecture Roadmap
 
 Status: step 0 is nearly finished; nothing after it has started. Last updated
-2026-12-15.
+2026-12-16.
 
 This is the repo copy of the four boards on the "Architecture roadmap" page of
 the Paper file "garden ink". Paper's free plan limits tool calls per month, so
@@ -14,16 +14,21 @@ its volume and sleep. The application's internal layers are a separate plan:
 
 ## Progress on step 0
 
-| Part                                                | State                                                                                         |
-| --------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Smart Tiered Cache                                  | On since 2026-12-14                                                                           |
-| Scanner block (WAF custom rules)                    | On since 2026-12-15; see [The scanner rules](#the-scanner-rules)                              |
-| Cache headers, `Cache-Tag: pages`, purge on changes | Merged to `dev` in PR #315; not in production yet                                             |
-| Cache Rule for public pages                         | Not created. Wait until PR #315 is in production, or edits would stay hidden behind old pages |
-| Measure for a week                                  | After the Cache Rule                                                                          |
+| Part                                                | State                                                                |
+| --------------------------------------------------- | -------------------------------------------------------------------- |
+| Smart Tiered Cache                                  | On since 2026-12-14                                                  |
+| Scanner block (WAF custom rules)                    | On since 2026-12-15; see [The scanner rules](#the-scanner-rules)     |
+| Cache headers, `Cache-Tag: pages`, purge on changes | In production since 0.7.0 (2026-12-16)                               |
+| Purge everything once after 0.7.0                   | Done 2026-12-16; no preview image cached before the release was left |
+| Cache Rule for public pages                         | On since 2026-12-16; see below                                       |
+| AI policy (`Content-Signal`)                        | In 0.8.0. After it reaches production, purge everything once more    |
+| Measure for a week                                  | Started 2026-12-16                                                   |
 
-The Cache Rule must match the public paths only, never `/admin`, and leave both
-Edge TTL and Browser TTL on "respect origin". Details are in `CLAUDE.md` under
+The Cache Rule matches `/`, `/collections`, `/join`, `/sitemap.xml` and
+everything under `/collections/` and `/artwork/` on `artazzen.com`, never
+`/admin`. Both TTLs follow the app's headers, and a response without a
+`Cache-Control` header is not cached. **A new public page must be added to the
+rule**, or it will keep going to Railway. Details are in `CLAUDE.md` under
 "Cloudflare cache purge".
 
 ## Where we started: 7 to 14 December 2026

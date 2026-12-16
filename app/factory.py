@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 
 def _prepare_volume() -> None:
+    media.recover_purges()
     config.runtime_ai_config = config._load_ai_config()
     sidecars._validate_and_migrate_sidecars()
     curation.ensure_registries()

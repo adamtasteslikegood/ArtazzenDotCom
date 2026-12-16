@@ -16,7 +16,6 @@ from uuid import uuid4
 
 from fastapi import (
     APIRouter,
-    BackgroundTasks,
     Depends,
     File,
     Form,
@@ -639,13 +638,6 @@ class _Ingress:
     skipped: list[str] = field(default_factory=list)
     duplicates: list[dict[str, Any]] = field(default_factory=list)
     names: set[str] = field(default_factory=set)
-    purges: set[str] = field(default_factory=set)
-
-    def cache_purges(self) -> BackgroundTasks:
-        tasks = BackgroundTasks()
-        for name in self.purges:
-            tasks.add_task(media.purge_public, name)
-        return tasks
 
 
 def _stage_source(source: Path | UploadFile, stage: Path) -> None:
@@ -811,25 +803,26 @@ def _publish_ingress(sources: Sequence[UploadFile | Path], force: bool) -> _Ingr
                     continue
 
                 try:
+                    # A grouped replace temporarily removes the sidecar, even
+                    # when the incoming sidecar is itself public.
                     purge: set[str] = set()
-                    for target, _, public in group:
-                        if public is False and owners.get(stem):
-                            with contextlib.suppress(ValueError, FileNotFoundError):
-                                if _sidecar_is_public(sidecars._read_sidecar(target)):
-                                    purge = owners[stem]
-                    _commit_group(group)
-                except OSError as exc:
+                    if owners.get(stem) and (len(group) > 1 or group[0][2] is False):
+                        previous = group[0][0].with_suffix(".json")
+                        with contextlib.suppress(ValueError, FileNotFoundError):
+                            if _sidecar_is_public(sidecars._read_sidecar(previous)):
+                                purge = owners[stem]
+                    with media.withdrawing(purge):
+                        _commit_group(group)
+                except (OSError, media.PurgeUnavailable) as exc:
                     logger.warning("Cannot publish artwork %s: %s", stem, exc)
                     result.skipped.extend(t.name for t, _, _ in group)
                     if isinstance(exc, _RollbackFailed):
                         result.names.update(owners.get(stem, ()))
-                        result.purges.update(owners.get(stem, ()))
                     continue
                 result.saved.extend(target.name for target, _, _ in group)
                 result.names.update(t.name for t, _, public in group if public is None)
                 if stem in sidecar_stems:
                     result.names.update(owners.get(stem, ()))
-                result.purges.update(purge)
     return result
 
 
@@ -865,8 +858,7 @@ async def upload_images(
                 else "No supported files uploaded"
             ),
             "pending": pending,
-        },
-        background=result.cache_purges(),
+        }
     )
 
 
@@ -889,8 +881,7 @@ async def import_from_path(
             and len(result.duplicates) == 1
             and not force,
             "pending": pending,
-        },
-        background=result.cache_purges(),
+        }
     )
 
 
@@ -1042,7 +1033,6 @@ async def update_image_metadata(
 @router.post("/admin/unapprove/{image_name}", response_class=JSONResponse)
 async def unapprove_image(
     image_name: str,
-    background_tasks: BackgroundTasks,
     request: Request,
     _: None = Depends(_verify_admin),
 ) -> JSONResponse:
@@ -1055,23 +1045,20 @@ async def unapprove_image(
             status_code=status.HTTP_404_NOT_FOUND, detail="Image not found"
         )
 
-    def unpublish() -> set[str]:
+    def unpublish() -> None:
         with sidecars.sidecar_mutation_lock.held():
             owners = _sidecar_owners({image_path.stem})
-            _set_existing_status(image_path, "pending")
-            return owners.get(image_path.stem, set())
+            with media.withdrawing(owners.get(image_path.stem, {image_name})):
+                _set_existing_status(image_path, "pending")
 
-    owners = await asyncio.to_thread(unpublish)
+    await asyncio.to_thread(unpublish)
     await watcher.changed(request, image_name)
-    for name in owners:
-        background_tasks.add_task(media.purge_public, name)
     return JSONResponse({"status": "ok", "image": image_name, "new_status": "pending"})
 
 
 @router.post("/admin/delete/{image_name}", response_class=JSONResponse)
 async def soft_delete_image(
     image_name: str,
-    background_tasks: BackgroundTasks,
     request: Request,
     _: None = Depends(_verify_admin),
 ) -> JSONResponse:
@@ -1100,17 +1087,17 @@ async def soft_delete_image(
                 trash_dir / sidecar_path.name
             ).exists():
                 trash_name = f"{image_path.stem}_{uuid4().hex}{image_path.suffix}"
-            shutil.move(str(image_path), str(trash_dir / trash_name))
-            if sidecar_path.exists() and not (
-                owners.get(image_path.stem, set()) - {image_path.name}
-            ):
-                trash_sidecar = Path(trash_name).with_suffix(".json").name
-                shutil.move(str(sidecar_path), str(trash_dir / trash_sidecar))
+            with media.withdrawing([image_path.name]):
+                shutil.move(str(image_path), str(trash_dir / trash_name))
+                if sidecar_path.exists() and not (
+                    owners.get(image_path.stem, set()) - {image_path.name}
+                ):
+                    trash_sidecar = Path(trash_name).with_suffix(".json").name
+                    shutil.move(str(sidecar_path), str(trash_dir / trash_sidecar))
 
     await asyncio.to_thread(_move_to_trash)
     await asyncio.to_thread(media.remove_derivatives, image_path.name)
     await watcher.changed(request, image_name)
-    background_tasks.add_task(media.purge_public, image_path.name)
     logger.info("Soft-deleted %s to .trash/", image_name)
     return JSONResponse({"status": "ok", "image": image_name, "action": "deleted"})
 
