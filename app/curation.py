@@ -127,6 +127,7 @@ def _load_registry(filename: str, empty: dict[str, Any], key: str) -> dict[str, 
 def _save_registry(filename: str, data: dict[str, Any]) -> None:
     _curation_dir().mkdir(parents=True, exist_ok=True)
     sidecars._atomic_write_json(_registry_path(filename), data)
+    media.purge_pages()
 
 
 def load_collections() -> dict[str, Any]:

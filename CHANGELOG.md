@@ -4,10 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Cloudflare can now cache public pages and the sitemap. The app sends them with `s-maxage` of 7 days (5 minutes when Cloudflare purge is not configured) and one shared cache tag, and purges that tag at startup and after every change to the catalog. Browsers still ask for a fresh page on every visit. Pages are cached only after a Cache Rule on the zone makes the public paths eligible; see "Cloudflare cache purge" in `CLAUDE.md`. Until then this affects only artwork pages whose address ends in an image extension, which Cloudflare already cached by default and never purged.
+
 ### Changed
 
-- Gallery intake now processes committed admin changes by filename instead of scanning every five seconds. Use the admin discovery action after out-of-band volume changes; startup also recovers missed work. Ordinary reads never start automatic AI or build derivatives.
-- Catalog fields are read from sidecars, never harvested from embedded image metadata. WebP processing still respects image orientation and transparency and does not alter originals.
+- Every response under `/admin` is sent with `Cache-Control: no-store`.
+- Cloudflare purges are batched. The purge of an unapproved or deleted image is sent in one request with the page purge, about a second after the change, or up to 15 seconds after it when another purge was just sent. It used to be sent on its own right after the change. Shutdown sends purges that are still waiting.
+- Public artwork URLs now default to derivatives only, including zoom, social previews and sitemap images. If the 1600 px WebP is missing or stale, the sitemap keeps the artwork page but omits the image instead of linking to the original. Before production rollout, verify backfill and purge previously cached originals as described in `Readme.md`.
 - Railway settings moved from `railway.json` (Config as Code, deprecated) to
   Infrastructure as Code in `.railway/railway.ts`. The seeding start command
   for pull-request previews now belongs to `pr-preview-base-env`, the base
@@ -16,6 +21,30 @@ All notable changes to this project will be documented in this file.
   still start from the `Procfile`.
   Railway does not read `.railway/` on deploy: the file takes effect only when
   `railway config apply` is run (`.railway/README.md`).
+
+## [0.6.1] - 2026-12-13
+
+### Changed
+
+- The sitemap lists each approved artwork's 1600 px WebP when it is current. If the WebP is missing or stale, the sitemap lists the original. Artwork `<lastmod>` now accounts for changes to the listed image as well as the source and sidecar.
+
+### Fixed
+
+- Log records below WARNING go to stdout and warnings and errors to stderr, for the app and for uvicorn's server messages. Railway marks every stderr line as an error, so routine INFO lines no longer show up as errors there.
+
+## [0.6.0] - 2026-12-11
+
+### Changed
+
+- Gallery intake queues committed admin changes by filename on one worker instead of scanning every five seconds. After direct volume changes, finish copying files, click **Discover files** in admin review, then refresh. Startup also reconciles the volume. Ordinary reads never start automatic AI or build derivatives.
+- Catalog fields come from JSON sidecars, not embedded EXIF, IPTC or XMP. WebP rendering still respects orientation and transparency without modifying originals.
+- The upscaler releases decoded image buffers before writing the master. Running image phases in short-lived child processes is opt-in (`UPSCALER_ISOLATE_IMAGE_JOBS=1`); the default remains in-process.
+
+### Rollout
+
+- WebPs without build records regenerate once in the background. Approved images may temporarily serve originals, increasing transfer and processing costs. No new gallery settings are required.
+- Removing the timer does not guarantee lower idle RAM or service sleep. Background work and retries can be delayed while a service sleeps.
+- Regression tests cover targeted intake, discovery, sidecar reads and derivative recovery. Staging smoke checks after the intake change returned 200 for the gallery, a WebP thumbnail and `robots.txt`; they did not establish that all derivatives had rebuilt.
 
 ## [0.5.0] - 2026-12-06
 

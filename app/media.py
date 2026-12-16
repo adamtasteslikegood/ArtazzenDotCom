@@ -1,11 +1,15 @@
-"""Public image URLs, cache headers, WebP derivatives, and CDN purge."""
+"""Public image URLs, cache headers, artwork derivatives, and CDN purge."""
 
+import atexit
 import hashlib
 import logging
 import os
 import re
 import tempfile
+import threading
+import time
 from functools import lru_cache
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -15,7 +19,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from PIL import Image, ImageOps
+from PIL import Image, ImageCms, ImageOps
 from starlette import status
 from starlette.types import Scope
 
@@ -24,9 +28,25 @@ from app import config, sidecars
 logger = logging.getLogger(__name__)
 
 DERIVED_DIRNAME = ".derived"
+_DERIVATIVE_SUFFIXES = {
+    **{width: f"{width}.webp" for width in config.DERIVATIVE_WIDTHS},
+    config.SOCIAL_WIDTH: f"{config.SOCIAL_WIDTH}.jpg",
+}
 CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
 CACHE_UNVERSIONED = "public, max-age=3600"
 NO_STORE = {"Cache-Control": "no-store"}
+# Every public page and the sitemap share this tag, so one purge drops them all.
+PAGES_TAG = "pages"
+# Longest the edge keeps a page. A purge follows every catalog change, so this
+# only bounds how long a page stays stale after a purge that failed.
+PAGE_EDGE_SECONDS = 7 * 86400
+PAGE_EDGE_SECONDS_NO_PURGE = 300
+# Cloudflare's Free plan allows 5 tag purges a minute, across the account, and
+# 100 tags in one. Purges wait PURGE_SETTLE so one admin action's tags share a
+# request, and requests are at least PURGE_INTERVAL apart.
+PURGE_SETTLE = 1.0
+PURGE_INTERVAL = 15.0
+PURGE_BATCH = 100
 
 _TOKEN_RE = re.compile(r"^v[0-9a-f]{10}$")
 # Sources whose derivatives failed to build, keyed by path with the file
@@ -65,6 +85,19 @@ def cache_tag(filename: str) -> str:
     return f"img-{digest[:16]}"
 
 
+def page_headers() -> dict[str, str]:
+    """Cache headers for a public page: browsers revalidate, the edge keeps it.
+
+    Pages have no per-visitor content. Cloudflare caches HTML only where a
+    Cache Rule makes it eligible; these headers then set how long.
+    """
+    edge = PAGE_EDGE_SECONDS if purge_configured() else PAGE_EDGE_SECONDS_NO_PURGE
+    return {
+        "Cache-Control": f"public, max-age=0, s-maxage={edge}",
+        "Cache-Tag": PAGES_TAG,
+    }
+
+
 def _within(root: Path, relative: str) -> Path | None:
     """Resolve `relative` beneath `root`, or None when it would escape it."""
     root_path = os.path.realpath(os.fspath(root))
@@ -75,7 +108,7 @@ def _within(root: Path, relative: str) -> Path | None:
 
 
 def derivative_path(filename: str, width: int) -> Path:
-    return _derived_path(f"{filename}.{width}.webp")
+    return _derived_path(f"{filename}.{_DERIVATIVE_SUFFIXES[width]}")
 
 
 def _derived_path(name: str) -> Path:
@@ -92,7 +125,7 @@ def _versioned(prefix: str, path: Path, relative: str) -> str:
 
 
 def public_url(filename: str) -> str:
-    """Versioned public URL of an original image."""
+    """Legacy original URL, only routable during explicit backfill compatibility."""
     return _versioned(
         config.IMAGES_URL_PREFIX, sidecars._resolve_image_path(filename), filename
     )
@@ -132,7 +165,13 @@ def _built_widths(source: Path, signature: _Signature | None) -> dict[str, Any]:
 def _fresh_asset(
     filename: str, nominal: int, widths: dict[str, Any]
 ) -> tuple[Path, int] | None:
-    entry = widths.get(str(nominal))
+    # Keep legacy bare-width WebP records readable during JPEG backfill.
+    suffix = _DERIVATIVE_SUFFIXES.get(nominal)
+    if not suffix:
+        return None
+    entry = widths.get(suffix)
+    if entry is None and nominal in config.DERIVATIVE_WIDTHS:
+        entry = widths.get(str(nominal))
     if not isinstance(entry, list) or len(entry) != 2:
         return None
     try:
@@ -162,11 +201,37 @@ def _derived_url(derived: Path) -> str:
     )
 
 
+def placeholder_url() -> str:
+    return static_url("artwork-placeholder.svg")
+
+
 def derivative_url(filename: str, width: int) -> str:
-    """Versioned URL of a derivative; the original's URL when none exists."""
+    """Never expose an original while an asset is missing or stale."""
     if asset := _available(sidecars._resolve_image_path(filename), width):
         return _derived_url(asset[0])
-    return public_url(filename)
+    return placeholder_url()
+
+
+def largest_url(filename: str) -> str:
+    source = sidecars._resolve_image_path(filename)
+    for width in (config.LARGE_WIDTH, config.DISPLAY_WIDTH):
+        if asset := _available(source, width):
+            return _derived_url(asset[0])
+    return placeholder_url()
+
+
+def display_asset(filename: str) -> tuple[str | None, float | None]:
+    """Sitemap image and change time. Omit missing assets, not the page."""
+    source = sidecars._resolve_image_path(filename)
+    asset = _available(source, config.DISPLAY_WIDTH)
+    if not asset:
+        return None, None
+    path = asset[0]
+    try:
+        stat = path.stat()
+    except OSError:
+        return None, None
+    return _derived_url(path), max(stat.st_mtime, stat.st_ctime)
 
 
 def derivative_srcset(filename: str) -> str:
@@ -182,21 +247,25 @@ def derivative_srcset(filename: str) -> str:
         if asset := _fresh_asset(filename, width, widths):
             derived, actual = asset
             entries.append(f"{_derived_url(derived)} {actual}w")
+        elif width == config.DISPLAY_WIDTH:
+            return ""
     return ", ".join(entries)
 
 
 def add_urls(meta: dict[str, Any], filename: str) -> dict[str, Any]:
-    """Attach public URLs: original (`url`), grid thumb, and detail display."""
+    """Attach only derivative or placeholder URLs to public artwork."""
     source = sidecars._resolve_image_path(filename)
-    original = _versioned(config.IMAGES_URL_PREFIX, source, filename)
     widths = _built_widths(source, _signature(source))
-    meta.update(name=filename, url=original)
+    meta.pop("url", None)
+    meta["name"] = filename
     for field, width in (
         ("thumb_url", config.THUMB_WIDTH),
         ("display_url", config.DISPLAY_WIDTH),
     ):
         asset = _fresh_asset(filename, width, widths)
-        meta[field] = _derived_url(asset[0]) if asset else original
+        meta[field] = _derived_url(asset[0]) if asset else placeholder_url()
+    social = _fresh_asset(filename, config.SOCIAL_WIDTH, widths)
+    meta["social_url"] = _derived_url(social[0]) if social else None
     return meta
 
 
@@ -212,6 +281,15 @@ def admin_url(filename: str, width: int | None = None) -> str:
     """Authenticated preview URL; works for any status."""
     url = f"/admin/image/{quote(filename)}"
     return f"{url}?w={width}" if width else url
+
+
+def admin_gallery() -> list[dict[str, Any]]:
+    """Keep dashboard and refresh previews behind admin authentication."""
+    rows = sidecars.get_artwork_files(status_filter="approved")
+    for row in rows:
+        row["url"] = admin_url(row["name"])
+        row["thumb_url"] = admin_url(row["name"], config.THUMB_WIDTH)
+    return rows
 
 
 def admin_preview_path(filename: str, width: int | None) -> Path:
@@ -255,12 +333,12 @@ def _is_approved(filename: str) -> bool:
 def _source_filename(relative: str) -> str | None:
     """Image filename a public path refers to, or None if it is not servable."""
     parts = relative.split("/")
-    if len(parts) == 1:
+    if len(parts) == 1 and config.PUBLIC_ORIGINALS:
         name = parts[0]
     elif len(parts) == 2 and parts[0] == DERIVED_DIRNAME:
         name = ""
-        for width in config.DERIVATIVE_WIDTHS:
-            suffix = f".{width}.webp"
+        for variant in _DERIVATIVE_SUFFIXES.values():
+            suffix = f".{variant}"
             if parts[1].endswith(suffix):
                 name = parts[1][: -len(suffix)]
         if not name:
@@ -319,7 +397,7 @@ class _VersionedFiles(StaticFiles):
 
 
 class PublicImageFiles(_VersionedFiles):
-    """Serves approved originals and their derivatives; everything else 404."""
+    """Require approval and a fresh derivative before any token redirect."""
 
     def __init__(self) -> None:
         self.url_prefix = config.IMAGES_URL_PREFIX
@@ -377,27 +455,50 @@ class VersionedStaticFiles(_VersionedFiles):
 # --- Derivatives ----------------------------------------------------------
 
 
-def _save_webp(image: Image.Image, target: Path) -> None:
+def _save_atomic(image: Image.Image, target: Path, **options: Any) -> None:
     with tempfile.NamedTemporaryFile(
-        dir=target.parent, prefix=".webp-", suffix=".tmp", delete=False
+        dir=target.parent, prefix=".image-", suffix=".tmp", delete=False
     ) as tmp:
         try:
-            profile = image.info.get("icc_profile")
-            image.save(
-                tmp,
-                format="WEBP",
-                quality=config.WEBP_QUALITY,
-                method=4,
-                icc_profile=(
-                    profile
-                    if isinstance(profile, bytes) and profile[16:20] == b"RGB "
-                    else None
-                ),
-            )
+            image.save(tmp, **options)
             tmp.close()
             os.replace(tmp.name, target)
         finally:
             Path(tmp.name).unlink(missing_ok=True)
+
+
+def _save_webp(image: Image.Image, target: Path) -> None:
+    profile = image.info.get("icc_profile")
+    _save_atomic(
+        image,
+        target,
+        format="WEBP",
+        quality=config.WEBP_QUALITY,
+        method=4,
+        icc_profile=(
+            profile
+            if isinstance(profile, bytes) and profile[16:20] == b"RGB "
+            else None
+        ),
+    )
+
+
+def _save_social(image: Image.Image, target: Path) -> None:
+    """Flatten transparency onto Parchment without changing the WebP source."""
+    rgb = image.convert("RGB")
+    profile = image.info.get("icc_profile")
+    if isinstance(profile, bytes) and profile[16:20] == b"RGB ":
+        try:
+            rgb = ImageCms.profileToProfile(
+                rgb, BytesIO(profile), ImageCms.createProfile("sRGB"), outputMode="RGB"
+            )
+        except (ImageCms.PyCMSError, OSError, ValueError):
+            logger.warning("Ignoring invalid color profile for %s", target.name)
+    if image.mode == "RGBA":
+        background = Image.new("RGB", image.size, "#F9F7F2")
+        background.paste(rgb, mask=image.getchannel("A"))
+        rgb = background
+    _save_atomic(rgb, target, format="JPEG", quality=85, icc_profile=None)
 
 
 def _oriented_width(image: Image.Image) -> int:
@@ -407,12 +508,12 @@ def _oriented_width(image: Image.Image) -> int:
 
 
 def ensure_derivatives(image_path: Path, *, force: bool = False) -> bool:
-    """Build missing or stale WebP derivatives; return True if any work ran.
+    """Build missing or stale derivatives; return True if any work ran.
 
     The thumbnail and display sizes are always written (never upscaled, so a
     narrow source keeps its own width). The large size is written only when
-    the source is wider than the display size. Animated images get no
-    derivatives.
+    the source is wider than the display size. Animated sources use their
+    first frame for still previews.
     """
     # Bound concurrent decoded pixels and serialize publication of the build record.
     with _derivative_lock.held():
@@ -430,19 +531,22 @@ def _ensure_derivatives(image_path: Path, force: bool) -> bool:
     if not force and _failed_derivatives.get(image_path) == signature:
         return False
     widths = {} if force else _built_widths(image_path, signature)
-    fresh = {w for w in config.DERIVATIVE_WIDTHS if _fresh_asset(filename, w, widths)}
-    if {config.THUMB_WIDTH, config.DISPLAY_WIDTH} <= fresh and (
-        str(config.LARGE_WIDTH) not in widths or config.LARGE_WIDTH in fresh
+    fresh = {w for w in _DERIVATIVE_SUFFIXES if _fresh_asset(filename, w, widths)}
+    required = {config.THUMB_WIDTH, config.DISPLAY_WIDTH, config.SOCIAL_WIDTH}
+    if (
+        _DERIVATIVE_SUFFIXES[config.LARGE_WIDTH] in widths
+        or str(config.LARGE_WIDTH) in widths
     ):
+        required.add(config.LARGE_WIDTH)
+    if required <= fresh:
         return False
     decoding = True
+    written: list[Path] = []
     try:
         thumb.parent.mkdir(exist_ok=True)
         with Image.open(image_path) as opened:
-            # MPO (multi-picture JPEG from phone cameras) reports several
-            # frames but is a still image; its first frame is the photo.
-            if opened.format != "MPO" and getattr(opened, "is_animated", False):
-                raise ValueError("animated image")
+            # Pillow opens at frame zero. Encode only this still for animated
+            # sources and multi-picture phone JPEGs; never publish the source.
             wants_large = _oriented_width(opened) > config.DISPLAY_WIDTH
             opened.draft("RGB", (config.LARGE_WIDTH, config.LARGE_WIDTH))
             ImageOps.exif_transpose(opened, in_place=True)
@@ -451,26 +555,47 @@ def _ensure_derivatives(image_path: Path, force: bool) -> bool:
                 alpha = "A" in image.getbands() or "transparency" in image.info
                 image = image.convert("RGBA" if alpha else "RGB")
             decoding = False
-            sizes = [(config.DISPLAY_WIDTH, display), (config.THUMB_WIDTH, thumb)]
+            sizes = [
+                (config.DISPLAY_WIDTH, display),
+                (config.SOCIAL_WIDTH, derivative_path(filename, config.SOCIAL_WIDTH)),
+                (config.THUMB_WIDTH, thumb),
+            ]
             if wants_large:
                 sizes.insert(0, (config.LARGE_WIDTH, large))
             else:
                 large.unlink(missing_ok=True)
             built = {}
             for width, target in sizes:
+                key = _DERIVATIVE_SUFFIXES[width]
                 if width in fresh:
-                    built[str(width)] = widths[str(width)]
+                    built[key] = widths.get(key, widths.get(str(width)))
                     continue
                 if image.width > width:
                     image.thumbnail((width, image.height * 2))
-                _save_webp(image, target)
-                built[str(width)] = [image.width, _signature(target)]
+                if width == config.SOCIAL_WIDTH:
+                    _save_social(image, target)
+                else:
+                    _save_webp(image, target)
+                written.append(target)
+                built[key] = [image.width, _signature(target)]
         sidecars._atomic_write_json(
             _derived_path(f".{filename}.json"), {"source": signature, "widths": built}
         )
     except Exception as exc:
         logger.warning("No derivatives for %s: %s", filename, exc)
-        _remove_derivatives(filename)
+        # Keep assets that were already fresh before this attempt. In
+        # particular, a failed social-JPEG backfill must not remove working
+        # legacy WebPs. Newly written files have not been published in the
+        # build record yet, so discard only those partial results.
+        for target in written:
+            try:
+                target.unlink(missing_ok=True)
+            except OSError as cleanup_exc:
+                logger.warning(
+                    "Could not remove failed derivative of %s: %s",
+                    filename,
+                    cleanup_exc,
+                )
         if decoding and (
             isinstance(exc, (ValueError, Image.DecompressionBombError))
             or isinstance(exc, OSError)
@@ -491,7 +616,7 @@ def remove_derivatives(filename: str) -> None:
 def _remove_derivatives(filename: str) -> None:
     names = [
         f".{filename}.json",
-        *(f"{filename}.{w}.webp" for w in config.DERIVATIVE_WIDTHS),
+        *(f"{filename}.{suffix}" for suffix in _DERIVATIVE_SUFFIXES.values()),
     ]
     for name in names:
         try:
@@ -507,23 +632,99 @@ def purge_configured() -> bool:
     return bool(config.CLOUDFLARE_API_TOKEN and config.CLOUDFLARE_ZONE_ID)
 
 
-def purge_public(filename: str) -> None:
-    """Drop an image and its derivatives from the Cloudflare edge cache.
+_purge_lock = threading.Lock()
+_purge_sending = threading.Lock()  # one request at a time; shutdown waits its turn
+_purge_pending: dict[str, str] = {}  # cache tag -> what it is, for the log
+_purge_timer: threading.Timer | None = None
+_purge_sent_at = float("-inf")
 
-    Called after an image stops being public. Never raises: the admin action
-    that triggered it has already succeeded.
+
+def _arm_purge() -> None:
+    """Schedule the next purge request. Call with `_purge_lock` held."""
+    global _purge_timer
+    wait = max(PURGE_SETTLE, _purge_sent_at + PURGE_INTERVAL - time.monotonic())
+    _purge_timer = threading.Timer(wait, flush_purges)
+    _purge_timer.daemon = True  # a purge must not keep the process from exiting
+    _purge_timer.start()
+
+
+def _queue_purge(tag: str, what: str) -> None:
+    with _purge_lock:
+        _purge_pending[tag] = what
+        if _purge_timer is None:
+            _arm_purge()
+
+
+def _take_purge_batch(*, rearm: bool) -> dict[str, str]:
+    """Claim the next request's tags; with `rearm`, schedule the rest."""
+    global _purge_timer, _purge_sent_at
+    with _purge_lock:
+        if _purge_timer is not None:
+            _purge_timer.cancel()
+            _purge_timer = None
+        if not purge_configured():
+            return {}
+        batch = {
+            tag: _purge_pending.pop(tag) for tag in sorted(_purge_pending)[:PURGE_BATCH]
+        }
+        if batch:
+            _purge_sent_at = time.monotonic()
+        if rearm and _purge_pending:
+            _arm_purge()
+        return batch
+
+
+def flush_purges(*, drain: bool = False) -> None:
+    """Send queued purges to Cloudflare now: one request, or all with `drain`.
+
+    Never raises: the change that queued a purge has already succeeded. The
+    purge timer sends one request and schedules the rest an interval later.
+    Shutdown drains instead, back to back, because a timer would die with the
+    process; it first waits for a request the timer is still sending, and stops
+    at the first failed request so an unreachable Cloudflare costs one timeout,
+    not one per request.
+    """
+    with _purge_sending:
+        while batch := _take_purge_batch(rearm=not drain):
+            try:
+                response = httpx.post(
+                    "https://api.cloudflare.com/client/v4/zones/"
+                    f"{config.CLOUDFLARE_ZONE_ID}/purge_cache",
+                    headers={"Authorization": f"Bearer {config.CLOUDFLARE_API_TOKEN}"},
+                    json={"tags": list(batch)},
+                    timeout=10.0,
+                )
+                response.raise_for_status()
+            except httpx.HTTPError as exc:
+                logger.warning(
+                    "CDN purge failed for %s: %s", ", ".join(batch.values()), exc
+                )
+                return
+            if not drain:
+                return
+
+
+# A command that changes a registry exits before the daemon timer fires.
+atexit.register(flush_purges, drain=True)
+
+
+def purge_public(filename: str) -> None:
+    """Queue an image and its derivatives for removal from the Cloudflare edge.
+
+    Called after an image stops being public.
     """
     if not purge_configured():
         logger.info("CDN purge skipped for %s: Cloudflare is not configured", filename)
         return
-    try:
-        response = httpx.post(
-            "https://api.cloudflare.com/client/v4/zones/"
-            f"{config.CLOUDFLARE_ZONE_ID}/purge_cache",
-            headers={"Authorization": f"Bearer {config.CLOUDFLARE_API_TOKEN}"},
-            json={"tags": [cache_tag(filename)]},
-            timeout=10.0,
-        )
-        response.raise_for_status()
-    except httpx.HTTPError as exc:
-        logger.warning("CDN purge failed for %s: %s", filename, exc)
+    _queue_purge(cache_tag(filename), filename)
+
+
+def purge_pages() -> None:
+    """Queue every public page for removal from the Cloudflare edge.
+
+    Call it after any change to what a public page shows, from any thread; it
+    never blocks. Image and page purges share one queue, so the last change is
+    always purged and a busy curating session stays inside Cloudflare's limit.
+    """
+    if purge_configured():
+        _queue_purge(PAGES_TAG, "public pages")
