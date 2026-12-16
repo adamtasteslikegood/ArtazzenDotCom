@@ -1887,7 +1887,7 @@ def test_seed_start_pulls_only_in_pull_request_environments(monkeypatch):
     assert pulled == ["ArtazzenDotCom-pr-252"]
 
 
-def _run_seed_images(*args, env):
+def _run_seed_images(*args, env, **streams):
     """Run scripts/seed_images.py as its own process, as an environment does.
 
     Under pytest the root logger already has handlers, so main() called here
@@ -1896,41 +1896,48 @@ def _run_seed_images(*args, env):
     import subprocess
     import sys
 
-    # Nothing the seeder reads may come from the shell that runs the tests.
+    # Nothing the seeder reads may come from the shell that runs the tests,
+    # nor may its buffering: with PYTHONUNBUFFERED nothing waits in a buffer,
+    # and a start that fails to flush one would pass.
     inherited = {
         name: value
         for name, value in os.environ.items()
-        if not name.startswith(("SEED_", "RAILWAY_"))
+        if not name.startswith(("SEED_", "RAILWAY_", "PYTHON"))
     }
     return subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts" / "seed_images.py"), *args],
-        capture_output=True,
         check=True,
         env={**inherited, **env},
         text=True,
         timeout=30,
+        **{"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **streams},
     )
+
+
+def _preview_start_env(tmp_path, uvicorn_script):
+    """A PR environment with a bad seed link and a fake `uvicorn` on its PATH.
+
+    Its start logs one WARNING (the failed pull) and one INFO (the command).
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "uvicorn"
+    fake.write_text(f"#!/bin/sh\n{uvicorn_script}\n")
+    fake.chmod(0o755)
+    return {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "PORT": "8080",
+        "IMAGES_DIR": str(tmp_path / "images"),
+        "RAILWAY_ENVIRONMENT_NAME": "ArtazzenDotCom-pr-318",
+        # Not https: the pull fails before it requests anything.
+        "SEED_ARCHIVE_URL": "http://s3.example/seed.tar",
+    }
 
 
 def test_seed_start_logs_info_to_stdout_and_warnings_to_stderr(tmp_path):
     # Railway marks every stderr line as an error, so a start's routine lines
     # belong on stdout.
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    fake = bin_dir / "uvicorn"
-    fake.write_text("#!/bin/sh\necho the app\n")
-    fake.chmod(0o755)
-    result = _run_seed_images(
-        "start",
-        env={
-            "PATH": f"{bin_dir}:{os.environ['PATH']}",
-            "PORT": "8080",
-            "IMAGES_DIR": str(tmp_path / "images"),
-            "RAILWAY_ENVIRONMENT_NAME": "ArtazzenDotCom-pr-318",
-            # Not https: the pull fails before it requests anything.
-            "SEED_ARCHIVE_URL": "http://s3.example/seed.tar",
-        },
-    )
+    result = _run_seed_images("start", env=_preview_start_env(tmp_path, "echo the app"))
     web_command = _seed_module().procfile_web_command()
     assert result.stdout == f"INFO:seed_images:Starting: {web_command}\nthe app\n"
     assert (
@@ -1938,6 +1945,24 @@ def test_seed_start_logs_info_to_stdout_and_warnings_to_stderr(tmp_path):
         "SEED_ARCHIVE_URL must be an https link\n"
     ) in result.stderr
     assert "INFO:" not in result.stderr
+
+
+@pytest.mark.parametrize("closed", ["stdout", "stderr"])
+def test_seed_start_launches_the_app_when_a_log_stream_is_closed(tmp_path, closed):
+    # A log pipe whose reader has gone loses its records. It must not stop
+    # the web command: that would leave the environment without an app.
+    launched = tmp_path / "launched"
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    try:
+        _run_seed_images(
+            "start",
+            env=_preview_start_env(tmp_path, f': > "{launched}"'),
+            **{closed: write_end},
+        )
+    finally:
+        os.close(write_end)
+    assert launched.exists()
 
 
 def test_seed_link_keeps_log_records_off_stdout(tmp_path):

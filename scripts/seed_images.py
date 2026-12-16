@@ -55,7 +55,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
@@ -534,8 +534,11 @@ def start(environ: Mapping[str, str]) -> None:
             logger.warning("Seed failed, starting without it: %s", exc)
     command = procfile_web_command()
     logger.info("Starting: %s", command)
-    sys.stdout.flush()
-    sys.stderr.flush()
+    # Best effort, each stream on its own: a log pipe whose reader has gone
+    # loses its records, and must not keep the app from starting.
+    for stream in (sys.stdout, sys.stderr):
+        with suppress(Exception):
+            stream.flush()
     # The Procfile line needs a shell ($PORT, quoting); it is the repo's own
     # file, not user input.
     os.execvp("sh", ["sh", "-c", f"exec {command}"])

@@ -26,6 +26,7 @@ All notable changes to this project will be documented in this file.
 
 - Request bursts no longer make Railway drop log lines. Railway keeps at most 500 log lines a second from a replica, and the app wrote one access line for every request, so a scanner requesting about a thousand paths within a few seconds pushed the app past the limit (10 times in production in the week to 2026-12-16). The deployed app now starts with `--no-access-log`, and the three lines written on every gallery read (`Request received for root path`, `Scanning for artwork in`, `Found N artwork files`) are logged at DEBUG. Requests are still listed, with status, duration and user agent, in the service's HTTP logs on Railway. `uvicorn main:app` run by hand still prints access lines.
 - `scripts/seed_images.py start`, the start command of pull-request previews, logs records below WARNING to stdout and warnings and errors to stderr, as the app has done since 0.6.1. Railway marks every stderr line as an error, so the seeder's routine lines (`Seeded /data/images: …`, `Starting: uvicorn …`) no longer show up as errors in a preview's deploy log. `pull` follows the same rule. `push` and `link` still send every record to stderr, because their stdout is the link alone.
+- `scripts/seed_images.py start` runs the web command even when the reader of its stdout or stderr has closed. The records are lost, but a flush that failed used to stop the script before the app started.
 
 ## [0.6.1] - 2026-12-13
 
