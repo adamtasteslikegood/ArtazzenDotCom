@@ -794,7 +794,7 @@ def _record_purges(tags: Collection[str]) -> str:
     pending = _read_purges()
     ticket = uuid4().hex
     pending.update(dict.fromkeys(tags, ticket))
-    sidecars._atomic_write_json(_purge_journal(), pending)
+    sidecars._atomic_write_json(_purge_journal(), pending, durable=True)
     return ticket
 
 
@@ -871,7 +871,7 @@ def _confirm_purges(batch: dict[str, _Purge]) -> None:
                 with _purge_lock:
                     if not _hand_over(tag, work):
                         del pending[tag]
-        sidecars._atomic_write_json(_purge_journal(), pending)
+        sidecars._atomic_write_json(_purge_journal(), pending, durable=True)
 
 
 def _hand_over(tag: str, work: _Purge) -> bool:
@@ -989,17 +989,14 @@ def flush_purges(*, drain: bool = False) -> None:
                 if any(work.ticket for work in batch.values()):
                     _confirm_purges(batch)
             except (OSError, ValueError) as exc:
-                # Cloudflare already confirmed this request. Keep the journal
-                # entry to replay, but do not let a local storage error strand
-                # later in-memory work during the final shutdown drain.
+                # Cloudflare already confirmed this request, so don't send it
+                # again. The journal keeps the entry for startup to replay
+                # once storage is repaired, and later work still goes out.
                 logger.warning(
                     "Cannot confirm successful CDN purge for %s: %s",
                     ", ".join(work.what for work in batch.values()),
                     exc,
                 )
-                if not drain:
-                    _retry_images(batch)
-                    return
             if not drain:
                 return
 

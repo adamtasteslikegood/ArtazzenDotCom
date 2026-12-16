@@ -5928,6 +5928,49 @@ def test_shutdown_drains_every_queued_batch_until_one_fails(monkeypatch):
     assert len(failed) == 1  # one timeout at most, however much is queued
 
 
+def test_purge_journal_is_synced_before_the_withdrawal(tmp_path, monkeypatch):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _configure_purge(monkeypatch, [])
+    synced = []
+    fsync = os.fsync
+    monkeypatch.setattr(
+        gallery_app.sidecars.os, "fsync", lambda fd: synced.append(fd) or fsync(fd)
+    )
+    with media.withdrawing(["a.jpg"]):
+        assert len(synced) == 2  # the journal file, then its directory
+    assert media.cache_tag("a.jpg") in _outstanding(root)
+
+    def failing_sync(fd):
+        raise OSError("I/O error")
+
+    monkeypatch.setattr(gallery_app.sidecars.os, "fsync", failing_sync)
+    with pytest.raises(media.PurgeUnavailable), media.withdrawing(["b.jpg"]):
+        pytest.fail("Withdrawal must not proceed without a synced record")
+
+
+def test_confirmed_purge_is_not_resent_when_the_journal_fails(tmp_path, monkeypatch):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    tag = media.cache_tag("a.jpg")
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    with media.withdrawing(["a.jpg"]):
+        pass
+    timers[0].function()
+
+    def unwritable_journal(batch):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(media, "_confirm_purges", unwritable_journal)
+        timers[1].function()
+    assert len(calls) == len(timers) == 2  # Cloudflare confirmed: no resend
+    assert tag in _outstanding(root)  # left for startup after the repair
+    media.recover_purges()
+    media.flush_purges(drain=True)
+    assert calls[-1][1]["json"] == {"tags": [tag]}
+    assert not _outstanding(root)
+
+
 def test_shutdown_continues_after_journal_confirmation_fails(monkeypatch):
     first = media._Purge("recorded image", "ticket")
     second = media._Purge("unrecorded late image")
