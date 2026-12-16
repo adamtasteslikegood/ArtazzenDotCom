@@ -5173,6 +5173,38 @@ def test_withdrawal_stays_durable_while_an_older_image_response_drains(
     assert not _outstanding(root)
 
 
+def test_response_after_reapproval_does_not_keep_a_withdrawal_ticket(
+    client, tmp_path, monkeypatch
+):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(root, "a.jpg")
+    media.ensure_derivatives(root / "a.jpg")
+    url = media.derivative_url("a.jpg", 480)
+    tag = media.cache_tag("a.jpg")
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    # Withdraw, then reapprove before the confirming repeat.
+    with media.withdrawing(["a.jpg"]):
+        pass
+    timers[0].function()
+    assert tag in _outstanding(root)
+
+    async def streaming_download(scope, receive, send):
+        async def delayed_send(message):
+            if message["type"] == "http.response.body" and len(calls) == 1:
+                await asyncio.to_thread(timers[1].function)
+                assert not _outstanding(root)
+            await send(message)
+
+        await app(scope, receive, delayed_send)
+
+    response = TestClient(streaming_download).get(url)
+    assert response.headers["cache-tag"] == tag
+    assert len(calls) == len(timers) == 2
+    assert not _outstanding(root)
+    assert not media._image_streams
+
+
 def test_unconfirmed_purge_without_a_ticket_is_retried(monkeypatch):
     import httpx
 

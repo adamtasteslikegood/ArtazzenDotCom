@@ -97,16 +97,18 @@ def cache_tag(filename: str) -> str:
 _generation_lock = threading.Lock()
 _generation = 0
 _invalidated_at: dict[str, int] = {}
-# Cacheable image responses still sending, by tag. One that started before a
-# withdrawal keeps its ticket in the journal until it requeues a new purge.
-_image_streams: dict[str, int] = {}
+# Start generations of cacheable image responses still sending, by tag. One
+# that started before a withdrawal keeps its ticket in the journal until it
+# requeues a new purge.
+_image_streams: dict[str, list[int]] = {}
 
 
-def _invalidate(tag: str) -> None:
+def _invalidate(tag: str) -> int:
     global _generation
     with _generation_lock:
         _generation += 1
         _invalidated_at[tag] = _generation
+        return _generation
 
 
 class CacheTagMiddleware:
@@ -136,7 +138,7 @@ class CacheTagMiddleware:
                 with _generation_lock:
                     stale = bool(tag) and _invalidated_at.get(tag, 0) > started
                     if tag and not stale and tag != PAGES_TAG:
-                        _image_streams[tag] = _image_streams.get(tag, 0) + 1
+                        _image_streams.setdefault(tag, []).append(started)
                         streaming = tag
                 if stale:
                     headers["Cache-Control"] = "no-store"
@@ -159,9 +161,8 @@ class CacheTagMiddleware:
             finally:
                 if streaming:
                     with _generation_lock:
-                        if _image_streams[streaming] > 1:
-                            _image_streams[streaming] -= 1
-                        else:
+                        _image_streams[streaming].remove(started)
+                        if not _image_streams[streaming]:
                             del _image_streams[streaming]
 
 
@@ -731,6 +732,7 @@ def purge_configured() -> bool:
 class _Purge(NamedTuple):
     what: str  # log description
     ticket: str | None = None  # identifies a specific durable withdrawal
+    since: int = 0  # invalidation generation the ticket guards
 
 
 _purge_lock = threading.Lock()
@@ -781,7 +783,9 @@ def _requeue_image(tag: str) -> None:
             # The body was already sent. Still attempt the in-memory purge.
             logger.error("Cannot persist late purge for %s: %s", tag, exc)
             ticket = None
-        _queue_purge(tag, tag, ticket)
+        with _generation_lock:
+            since = _invalidated_at.get(tag, 0)
+        _queue_purge(tag, tag, ticket, since)
 
 
 class PurgeUnavailable(HTTPException):
@@ -827,13 +831,19 @@ def _confirm_purges(batch: dict[str, _Purge]) -> None:
     with sidecars.sidecar_mutation_lock.held():
         pending = _read_purges()
         with _generation_lock:
-            streaming = set(_image_streams)
+            streams = {tag: min(starts) for tag, starts in _image_streams.items()}
         for tag, work in batch.items():
             # The network call held no lock. A newer withdrawal can have
             # replaced this ticket even if the same image tag was sent. A
             # response from before the withdrawal can still reach the edge;
             # it replaces this ticket when it ends, so keep it until then.
-            if work.ticket and pending.get(tag) == work.ticket and tag not in streaming:
+            # Responses that began afterwards (say, after a reapproval) never
+            # requeue, so they must not keep the ticket.
+            if (
+                work.ticket
+                and pending.get(tag) == work.ticket
+                and streams.get(tag, work.since) >= work.since
+            ):
                 del pending[tag]
         sidecars._atomic_write_json(_purge_journal(), pending)
 
@@ -855,10 +865,12 @@ def _arm_purge() -> None:
     _purge_timer.start()
 
 
-def _queue_purge(tag: str, what: str, ticket: str | None = None) -> None:
+def _queue_purge(
+    tag: str, what: str, ticket: str | None = None, since: int = 0
+) -> None:
     with _purge_lock:
         _purge_repeat.pop(tag, None)  # superseded: start a fresh pair
-        _purge_pending[tag] = _Purge(what, ticket)
+        _purge_pending[tag] = _Purge(what, ticket, since)
         if _purge_timer is None:
             _arm_purge()
 
@@ -943,11 +955,11 @@ def purge_public(filename: str, ticket: str | None = None) -> None:
     Called after an image stops being public.
     """
     tag = cache_tag(filename)
-    _invalidate(tag)
+    since = _invalidate(tag)
     if not purge_configured():
         logger.info("CDN purge skipped for %s: Cloudflare is not configured", filename)
         return
-    _queue_purge(tag, filename, ticket)
+    _queue_purge(tag, filename, ticket, since)
 
 
 def purge_pages() -> None:
