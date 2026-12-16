@@ -1899,6 +1899,23 @@ def test_railway_iac_seeds_previews_through_the_preview_base_only():
     assert "env.SEED_ARCHIVE_URL = preserve();" in source
 
 
+def test_railway_iac_keeps_bucket_and_openai_keys_off_the_preview_base():
+    source = (REPO_ROOT / ".railway" / "railway.ts").read_text()
+    shared = source[
+        source.index("const env: Record<string, VariableValue> = {") : source.index(
+            "if (isPreviewBase) {"
+        )
+    ]
+    preview_base = source[
+        source.index("if (isPreviewBase) {") : source.index("} else {")
+    ]
+    elsewhere = source[source.index("} else {") : source.index("if (isProduction) {")]
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY"):
+        assert f"    {name}: preserve()" not in shared
+        assert f"env.{name} = " not in preview_base
+        assert f"env.{name} = preserve();" in elsewhere
+
+
 def _railway_iac_start_command() -> str:
     source = (REPO_ROOT / ".railway" / "railway.ts").read_text()
     match = re.search(r"const SEEDING_START_COMMAND =\n(.*?);\n", source, re.DOTALL)

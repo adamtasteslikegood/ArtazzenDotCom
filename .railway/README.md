@@ -57,12 +57,13 @@ Before the first plan:
    Leave it unsealed: sealed variables are not copied into pull-request
    environments.
 3. Check the secret values on `pr-preview-base-env` (`ADMIN_PASSWORD`,
-   `AWS_*`, `OPENAI_API_KEY`, `MY_OPENAI_API_KEY`). Every pull-request
-   environment copies them and runs that branch's code with them, so they
-   should be preview values (a shared test admin password, a limited or unset
-   OpenAI key, bucket keys that cannot touch production data), not
-   production's. This file does not set or copy any value: `preserve()` keeps
-   whatever the environment already holds.
+   `MY_OPENAI_API_KEY`). Every pull-request environment copies them and runs
+   that branch's code with them, so they should be preview values (a shared
+   test admin password, a limited or unset OpenAI key), not production's. The
+   bucket keys (`AWS_*`, `S3_BUCKET_NAME`) and `OPENAI_API_KEY` are not
+   declared for this environment and should stay off it. This file does not
+   set or copy any value: `preserve()` keeps whatever the environment already
+   holds.
 
 Then, from the repository root, with the Railway CLI logged in. The pinned
 SDK needs Railway CLI 5.42.1 or newer, because the IaC engine now ships in the

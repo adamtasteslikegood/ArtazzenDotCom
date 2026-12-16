@@ -33,23 +33,28 @@ export default defineRailway((ctx) => {
     ADMIN_PASSWORD: preserve(),
     ADMIN_USERNAME: preserve(),
     AI_METADATA_ENABLED: preserve(),
-    AWS_ACCESS_KEY_ID: preserve(),
-    AWS_DEFAULT_REGION: preserve(),
-    AWS_ENDPOINT_URL: preserve(),
-    AWS_SECRET_ACCESS_KEY: preserve(),
     IMAGES_DIR: preserve(),
     MY_OPENAI_API_KEY: preserve(),
-    OPENAI_API_KEY: preserve(),
     OPENAI_IMAGE_METADATA_MAX_TOKENS: preserve(),
-    OPENAI_IMAGE_METADATA_TEMPERATURE: preserve(),
     OPENAI_TIMEOUT_SECONDS: preserve(),
-    S3_BUCKET_NAME: preserve(),
   };
   if (isPreviewBase) {
     // The read-only seed link previews download from (BRANCHING_STRATEGY.md,
     // "Seeding preview images"). Set it on pr-preview-base-env, unsealed,
     // before the first plan; previews copy it. Never set it in production.
     env.SEED_ARCHIVE_URL = preserve();
+  } else {
+    // Not on pr-preview-base-env (as of 2026-12-16). The bucket keys and
+    // OPENAI_API_KEY stay off it because every pull-request environment
+    // copies its variables and runs branch code with them; the gallery app
+    // does not read them.
+    env.AWS_ACCESS_KEY_ID = preserve();
+    env.AWS_DEFAULT_REGION = preserve();
+    env.AWS_ENDPOINT_URL = preserve();
+    env.AWS_SECRET_ACCESS_KEY = preserve();
+    env.OPENAI_API_KEY = preserve();
+    env.OPENAI_IMAGE_METADATA_TEMPERATURE = preserve();
+    env.S3_BUCKET_NAME = preserve();
   }
   if (isProduction) {
     // Set only in production (as of 2026-11-30).
