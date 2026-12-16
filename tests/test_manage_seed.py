@@ -2,6 +2,8 @@
 
 import io
 import json
+import os
+import shutil
 import tarfile
 from pathlib import Path
 
@@ -101,6 +103,87 @@ def test_stale_machine_cannot_replace_new_seed(bucket, capsys):
     assert manage.main(["publish", "--yes"]) == 1
     assert "Remote seed changed" in capsys.readouterr().err
     assert bucket.writes == 0
+
+
+def test_capture_rejects_a_file_replaced_after_validation(
+    bucket, tmp_path, monkeypatch
+):
+    assert manage.main(["download"]) == 0
+    folder = tmp_path / "images"
+    copyfileobj = manage.shutil.copyfileobj
+    copied = 0
+
+    def replace_after_first_copy(source, destination):
+        nonlocal copied
+        copyfileobj(source, destination)
+        copied += 1
+        if copied == 1:
+            replacement = tmp_path / "replacement.png"
+            Image.new("RGB", (4, 4), "red").save(replacement)
+            replacement.replace(folder / "keep.png")
+
+    monkeypatch.setattr(manage.shutil, "copyfileobj", replace_after_first_copy)
+    assert manage.main(["publish", "--yes"]) == 1
+    assert bucket.writes == 0
+
+
+def test_capture_does_not_follow_a_symlink_inserted_after_validation(
+    bucket, tmp_path, monkeypatch
+):
+    assert manage.main(["download"]) == 0
+    folder = tmp_path / "images"
+    copyfileobj = manage.shutil.copyfileobj
+    copied = 0
+
+    def link_after_first_copy(source, destination):
+        nonlocal copied
+        copyfileobj(source, destination)
+        copied += 1
+        if copied == 1:
+            (folder / "keep.png").unlink()
+            (folder / "keep.png").symlink_to(folder / "remove.png")
+
+    monkeypatch.setattr(manage.shutil, "copyfileobj", link_after_first_copy)
+    assert manage.main(["publish", "--yes"]) == 1
+    assert bucket.writes == 0
+
+
+def test_download_allows_a_pending_seed_to_be_repaired(bucket, tmp_path):
+    source = tmp_path / "pending-source"
+    source.mkdir()
+    artwork(source, "pending")
+    sidecar = source / "pending.json"
+    sidecar.write_text(sidecar.read_text().replace("approved", "pending"))
+    archive = tmp_path / "pending.tar"
+    seed.build_archive(source, archive)
+    bucket.data = archive.read_bytes()
+
+    assert manage.main(["download"]) == 0
+    folder = tmp_path / "images"
+    assert '"status": "pending"' in (folder / "pending.json").read_text()
+    sidecar = folder / "pending.json"
+    sidecar.write_text(sidecar.read_text().replace("pending", "approved"))
+    assert manage.main(["publish", "--yes"]) == 0
+    assert bucket.writes == 1
+
+
+def test_revision_replace_does_not_update_a_hardlinked_stale_copy(
+    bucket, tmp_path, capsys
+):
+    assert manage.main(["download"]) == 0
+    current = tmp_path / "images"
+    stale = tmp_path / "stale"
+    shutil.copytree(current, stale)
+    current_revision = tmp_path / ".images.etag"
+    stale_revision = tmp_path / ".stale.etag"
+    os.link(current_revision, stale_revision)
+
+    assert manage.main(["publish", "--yes"]) == 0
+    assert current_revision.read_text() == '"next"'
+    assert stale_revision.read_text() == '"first"'
+    assert manage.main(["publish", "--yes", "--dir", str(stale)]) == 1
+    assert "Remote seed changed" in capsys.readouterr().err
+    assert bucket.writes == 1
 
 
 @pytest.mark.parametrize(
