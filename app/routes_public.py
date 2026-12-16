@@ -28,9 +28,11 @@ def _page(request: Request, template: str, context: dict[str, Any]) -> Response:
 @router.get("/robots.txt", response_class=PlainTextResponse)
 async def robots_txt():
     sitemap_url = f"{config.SITE_URL.rstrip('/')}/sitemap.xml"
+    signal = config.CONTENT_SIGNAL
     return (
         "User-agent: *\n"
-        "Allow: /\n"
+        + (f"Content-Signal: {signal}\n" if signal else "")
+        + "Allow: /\n"
         "Disallow: /admin\n"
         f"\nSitemap: {sitemap_url}\n"
     )

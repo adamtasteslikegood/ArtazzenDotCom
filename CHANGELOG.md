@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `/robots.txt` now states what AI systems may do with the site, as a `Content-Signal:` line under `User-agent: *` ([Content Signals Policy](https://blog.cloudflare.com/content-signals-policy)). Every response outside `/admin`, including pages and `/images`, carries the same value as a `Content-Signal` header, so Cloudflare's Markdown for Agents cannot stamp its own `ai-train=yes`. Set it with `CONTENT_SIGNAL` (default `search=yes, ai-input=yes, ai-train=no`); an empty value leaves both out.
+
 ## [0.7.0] - 2026-12-15
 
 ### Added
