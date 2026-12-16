@@ -6,7 +6,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
-from PIL import Image
+from PIL import Image, TiffImagePlugin
 
 from scripts import manage_seed as manage
 from scripts import seed_images as seed
@@ -149,6 +149,122 @@ def test_gps_blocks_publication(bucket, monkeypatch, capsys):
     assert bucket.writes == 0
 
 
+def test_gps_on_later_image_frame_blocks_publication(
+    bucket, tmp_path, monkeypatch, capsys
+):
+    assert manage.main(["download"]) == 0
+    folder = tmp_path / "images"
+    (folder / "keep.png").unlink()
+    first = Image.new("RGB", (4, 4), "red")
+    second = Image.new("RGB", (4, 4), "blue")
+    first.save(folder / "keep.tiff", save_all=True, append_images=[second])
+
+    class GPSExif:
+        def get(self, key, default=None):
+            return default
+
+        def get_ifd(self, key):
+            return {1: "N"} if key == 34853 else {}
+
+    def frame_exif(self):
+        if self.format == "TIFF" and self.tell() == 1:
+            return GPSExif()
+        return Image.Exif()
+
+    monkeypatch.setattr(TiffImagePlugin.TiffImageFile, "getexif", frame_exif)
+    assert manage.main(["publish", "--yes"]) == 1
+    assert "GPS" in capsys.readouterr().err
+    assert bucket.writes == 0
+
+
+@pytest.mark.parametrize("bad_name", ["keep..png", " keep.png", "keep\\name.png"])
+def test_reject_image_names_the_gallery_cannot_serve(bucket, tmp_path, bad_name):
+    assert manage.main(["download"]) == 0
+    folder = tmp_path / "images"
+    (folder / "keep.png").rename(folder / bad_name)
+    (folder / "keep.json").rename(folder / Path(bad_name).with_suffix(".json"))
+    assert manage.main(["publish", "--yes"]) == 1
+    assert bucket.writes == 0
+
+
+def write_registries(folder, collections, series=None):
+    curation = folder / ".curation"
+    curation.mkdir(exist_ok=True)
+    (curation / "collections.json").write_text(
+        json.dumps({"version": 1, "collections": collections})
+    )
+    if series is not None:
+        (curation / "series.json").write_text(
+            json.dumps({"version": 1, "series": series})
+        )
+
+
+@pytest.mark.parametrize(
+    ("collections", "series"),
+    [
+        (
+            [{"id": "one", "title": "One"}, {"id": "one", "title": "Again"}],
+            None,
+        ),
+        (
+            [{"id": "one", "title": "One"}],
+            [
+                {"id": "set", "title": "Set", "collection": "one"},
+                {"id": "set", "title": "Again", "collection": "one"},
+            ],
+        ),
+    ],
+)
+def test_reject_duplicate_registry_ids(bucket, tmp_path, collections, series):
+    assert manage.main(["download"]) == 0
+    write_registries(tmp_path / "images", collections, series)
+    assert manage.main(["publish", "--yes"]) == 1
+    assert bucket.writes == 0
+
+
+@pytest.mark.parametrize(
+    "collections",
+    [
+        [{"id": "one", "title": "One", "parent": "one"}],
+        [
+            {"id": "one", "title": "One", "parent": "two"},
+            {"id": "two", "title": "Two", "parent": "one"},
+        ],
+    ],
+)
+def test_reject_collection_parent_cycles(bucket, tmp_path, collections):
+    assert manage.main(["download"]) == 0
+    write_registries(tmp_path / "images", collections)
+    assert manage.main(["publish", "--yes"]) == 1
+    assert bucket.writes == 0
+
+
+@pytest.mark.parametrize(
+    ("collections", "series"),
+    [
+        ([{"id": "one", "title": "One", "cover": "./keep.png"}], None),
+        (
+            [{"id": "one", "title": "One"}],
+            [
+                {
+                    "id": "set",
+                    "title": "Set",
+                    "collection": "one",
+                    "images": [""],
+                }
+            ],
+        ),
+    ],
+)
+def test_reject_nonliteral_registry_image_references(
+    bucket, tmp_path, collections, series
+):
+    assert manage.main(["download"]) == 0
+    write_registries(tmp_path / "images", collections, series)
+    assert manage.main(["publish", "--yes"]) == 1
+    assert bucket.writes == 0
+
+
 def test_cli_failure_does_not_display_credentials(monkeypatch, capsys):
     def fail(*args, **kwargs):
         raise manage.subprocess.CalledProcessError(1, args, stderr="private-response")
@@ -158,6 +274,20 @@ def test_cli_failure_does_not_display_credentials(monkeypatch, capsys):
     assert manage.main(["status"]) == 1
     out = capsys.readouterr()
     assert "private-response" not in out.err + out.out
+
+
+def test_sdk_error_with_none_response_stays_redacted(monkeypatch, capsys):
+    class PrivateError(Exception):
+        response = None
+
+    def fail():
+        raise PrivateError("private signed url")
+
+    monkeypatch.setattr(manage, "staging_bucket", fail)
+    assert manage.main(["status"]) == 1
+    out = capsys.readouterr()
+    assert "private signed url" not in out.err + out.out
+    assert "PrivateError (HTTP n/a)" in out.err
 
 
 def test_renew_only_emits_read_link(bucket, capsys):
