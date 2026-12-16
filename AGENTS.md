@@ -373,18 +373,18 @@ The archive lives in the `staging-dev` environment's storage bucket. A bucket
 has no file path or mount: it is reached over HTTPS, with credentials. Previews
 do not get those credentials. They get a presigned link:
 
-| Variable           | Set on                        | Value                                |
-| ------------------ | ----------------------------- | ------------------------------------ |
-| `SEED_ARCHIVE_URL` | `pr-preview-base-env` service | the link printed by `push` or `link` |
+| Variable           | Set on                        | Value                           |
+| ------------------ | ----------------------------- | ------------------------------- |
+| `SEED_ARCHIVE_URL` | `pr-preview-base-env` service | the link from `push` or `renew` |
 
 - The link can read that one archive and nothing else. It cannot write, delete
   or list, so code running in a preview cannot change the seed. Anyone who has
   the link can download the archive until it expires.
 - **The link expires after at most 90 days** (Railway's limit). After that a
   preview logs `the seed link answered HTTP 403` and starts empty. Run
-  `python scripts/seed_images.py link` and update the variable.
+  `./scripts/manage-seed.sh renew | pbcopy` on macOS and update the variable.
 - Do not seal it. Sealed variables are not copied into PR environments.
-- Never set the bucket's keys (`SEED_S3_*`, below) on a Railway environment.
+- Never set the bucket's keys (`SEED_S3_*`) on a Railway environment.
   Railway has no read-only bucket keys, so those keys can overwrite the seed.
   The seeder warns when it finds them in an environment.
 - The seeder refuses to run when `RAILWAY_ENVIRONMENT_NAME` starts with `prod`
@@ -397,7 +397,7 @@ do not get those credentials. They get a presigned link:
   pull-request override, which is why the start command lives on
   `pr-preview-base-env`. Steps are in `.railway/README.md`.
 
-Use `python scripts/seed_images.py push SOURCE --dry-run` on the trusted upload machine to check the file list. Only `push` replaces the bucket object. Use `link` to renew access without uploading. Never use private originals or secrets in a seed folder.
+On a trusted workstation, follow [Managing PR preview artwork](Readme.md#managing-pr-preview-artwork): run `./scripts/manage-seed.sh download` before editing, review with `./scripts/manage-seed.sh publish`, then use `./scripts/manage-seed.sh publish --yes` to replace only the revision you downloaded. Reserve `seed_images.py push` for initial creation only: it overwrites without validation or a revision check. Never use private originals or secrets in a seed folder.
 
 **By hand, over `railway ssh`.** `scripts/seed-env-images.sh <environment>`
 sends a local folder to the environment's volume and overwrites same-named
@@ -656,7 +656,7 @@ Releases use semantic versioning (`X.Y.Z`) with GitHub tagged releases.
 
 ### Infrastructure
 
-- **Hosting**: Railway (dedicated project), Procfile: `uvicorn main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"`
+- **Hosting**: Railway (dedicated project), Procfile: `uvicorn main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*" --no-access-log`
 - **DNS**: Cloudflare nameservers. Apex domain (`artazzen.com`) is canonical.
 - **www redirect**: `www.artazzen.com` → `artazzen.com` via Cloudflare 301 permanent redirect rule. `www` uses a proxied DNS record that resolves through Cloudflare edge IPs.
 - **CDN/Proxy**: Cloudflare proxy enabled on apex — provides SSL termination, DDoS protection, and caching.
@@ -669,7 +669,7 @@ Images are always served from `/images` (`media.PublicImageFiles`), with or with
 
 ### PR environment images
 
-A PR environment's volume starts empty; the repository holds no artwork. PR environments are copies of `pr-preview-base-env`, and `.railway/railway.ts` gives that base (only) the start command `python scripts/seed_images.py start` (with a Procfile fallback for branches without the script). In a PR environment that command downloads the seed archive behind the read-only link in `SEED_ARCHIVE_URL` and unpacks it into `IMAGES_DIR` (never overwriting a file already on the volume, never in production) and then runs the `Procfile` web command. In the base itself the seeder copies nothing, since only `<name>-pr-<n>` environments are seeded; `staging-dev` and production start from the `Procfile` directly. Railway reads `.railway/` only when `railway config apply` is run (see `.railway/README.md`). `scripts/seed-env-images.sh` fills a volume by hand over `railway ssh`. Only `seed_images.py push` and `link` use the `staging-dev` bucket's keys (`SEED_S3_*`), on a trusted machine. Never put them on the preview base. Follow `.railway/README.md` for setup and verification.
+A PR environment's volume starts empty; the repository holds no artwork. PR environments are copies of `pr-preview-base-env`, and `.railway/railway.ts` gives that base (only) the start command `python scripts/seed_images.py start` (with a Procfile fallback for branches without the script). In a PR environment that command downloads the seed archive behind the read-only link in `SEED_ARCHIVE_URL` and unpacks it into `IMAGES_DIR` (never overwriting a file already on the volume, never in production) and then runs the `Procfile` web command. In the base itself the seeder copies nothing, since only `<name>-pr-<n>` environments are seeded; `staging-dev` and production start from the `Procfile` directly. Railway reads `.railway/` only when `railway config apply` is run (see `.railway/README.md`). `scripts/seed-env-images.sh` fills a volume by hand over `railway ssh`. On a trusted machine, use `./scripts/manage-seed.sh download` before editing, `publish` to review, then `publish --yes` for a conditional replacement. Use `renew` for a new link. Reserve `seed_images.py push` for initial creation only: it overwrites without checking the revision. Never put bucket keys on the preview base. Follow `.railway/README.md` for setup and verification.
 
 ### Cloudflare cache purge
 

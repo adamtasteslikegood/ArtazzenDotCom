@@ -44,7 +44,9 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Artwork Gallery", lifespan=lifespan)
+    # The schema lists every /admin route. Nothing reads it over HTTP, and with
+    # no schema URL FastAPI also leaves out /docs and /redoc.
+    app = FastAPI(title="Artwork Gallery", openapi_url=None, lifespan=lifespan)
     config.templates.env.globals["static_url"] = media.static_url
     app.mount("/static", media.VersionedStaticFiles(), name="static")
     app.mount(config.IMAGES_URL_PREFIX, media.PublicImageFiles(), name="images")

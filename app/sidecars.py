@@ -394,7 +394,7 @@ def get_artwork_files(*, status_filter: str = "approved"):
     Entries carry `name` only; `media.list_artworks` adds the URLs.
     """
     artwork = []
-    logger.info(f"Scanning for artwork in: {config.IMAGES_DIR}")
+    logger.debug(f"Scanning for artwork in: {config.IMAGES_DIR}")
     if config.IMAGES_DIR.exists() and config.IMAGES_DIR.is_dir():
         try:
             for filename in os.listdir(config.IMAGES_DIR):
@@ -418,5 +418,5 @@ def get_artwork_files(*, status_filter: str = "approved"):
             f"Images directory not found or is not a directory: {config.IMAGES_DIR}"
         )
 
-    logger.info(f"Found {len(artwork)} artwork files (filter={status_filter}).")
+    logger.debug(f"Found {len(artwork)} artwork files (filter={status_filter}).")
     return artwork

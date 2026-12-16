@@ -1,10 +1,10 @@
 # Railway: seed a new PR preview
 
-**A bucket is not a mounted volume.** One trusted machine publishes the archive. Each new PR downloads it into its own volume. The base supplies settings, not files.
+**A bucket is not a mounted volume.** Trusted workstations publish one shared archive. Each new PR downloads it into its own volume. The base supplies settings, not files.
 
 ```text
 Trusted computer: preview-safe folder (e.g. test_data/images/)
-  └─ python scripts/seed_images.py push ...
+  └─ ./scripts/manage-seed.sh publish --yes
      → staging-dev / storage bucket / seed/images.tar  (one object, HTTPS)
        └─ read-only link → pr-preview-base-env / ArtazzenDotCom / SEED_ARCHIVE_URL
           └─ inherited by a NEW PR → python scripts/seed_images.py start
@@ -35,17 +35,30 @@ In **ArtazZen.com → pr-preview-base-env → ArtazzenDotCom → Variables** che
 
 Before planning, check the base in the dashboard for undeclared names, especially `AWS_*`, `S3_BUCKET_NAME`, `OPENAI_API_KEY` and `OPENAI_IMAGE_METADATA_TEMPERATURE`. The config declares seven common variable names plus `SEED_ARCHIVE_URL` for the preview base (8 total), 14 names for staging and 17 for production. No production changes are required. The token limit and timeout can stay. Leave `PORT` to Railway. Never put bucket credentials on the gallery to seed it. Check existing previews separately: switching the base does not scrub old environments. If a production key reached PR code, rotate it at the provider and update the legitimate consumers.
 
-## 2. Publish once or renew the link
+## 2. Update the shared archive or renew the link
 
-Run from the repository root **on a trusted computer**, not in a Railway container. Use Python 3.11+ in a virtual environment with `python -m pip install boto3`. The app does not need boto3. Use only test artwork that anyone with the link may download, including originals and metadata.
-
-The upload machine needs a curated folder: image files, matching same-stem `.json` sidecars, and optionally `.curation/collections.json` and `.curation/series.json`. Use at least one approved work. Do not point at an unreviewed volume dump: the packer includes unrelated regular files too. Review every path before uploading:
+Run from the repository root **on a trusted computer**, never in a Railway container. Follow [Managing PR preview artwork](../Readme.md#managing-pr-preview-artwork) for dependencies and Railway login. Use only approved test artwork whose originals and metadata anyone with the link may download.
 
 ```bash
+./scripts/manage-seed.sh download      # into an empty folder; keep the adjacent ETag
+# Edit test_data/images/ and review the artwork and metadata.
+./scripts/manage-seed.sh publish       # validate and review the file list
+./scripts/manage-seed.sh publish --yes # replace only the downloaded revision
+```
+
+If the remote revision changed, download to a new folder and reconcile as described in the linked guide. Do not fall back to `push`. Existing links still read the replacement archive. To renew access without uploading, use `./scripts/manage-seed.sh renew | pbcopy` on macOS (or pipe to a secure clipboard elsewhere).
+
+### Initial creation only
+
+Only if you have confirmed that `seed/images.tar` does not exist, use the legacy `push` command once. It overwrites unconditionally and does not validate artwork. Coordinate with other operators and check every path in the dry run: the legacy packer includes unrelated regular files too.
+
+```bash
+source .venv/bin/activate
+./scripts/manage-seed.sh validate --dir test_data/images
 python scripts/seed_images.py push test_data/images --dry-run
 ```
 
-Replace `test_data/images` with the actual local folder if different. The dry run needs no keys. For **either** upload or renewal, open **staging-dev → storage bucket → Credentials**. Export these four variables only in a private shell. The following Bash prompts avoid putting secrets in shell history:
+Open **staging-dev → storage bucket → Credentials**. Export these variables only in a private Bash shell:
 
 ```bash
 bash
@@ -57,17 +70,16 @@ export SEED_S3_ENDPOINT SEED_S3_BUCKET SEED_S3_ACCESS_KEY_ID SEED_S3_SECRET_ACCE
 unset SEED_S3_KEY SEED_S3_REGION  # defaults: seed/images.tar and auto
 ```
 
-Choose **one** command. On macOS `pbcopy` copies only the link; elsewhere omit the pipe and copy the URL privately. Do not post it in chat, GitHub or logs.
+After reviewing the dry run, create the archive and copy the link privately:
 
 ```bash
-# Existing object: verify it exists and issue a new link. No local images needed.
-python scripts/seed_images.py link | pbcopy
-
-# OR first upload / deliberate replacement of seed/images.tar:
 python scripts/seed_images.py push test_data/images | pbcopy
+exit
 ```
 
-Check for the expiry message on stderr before pasting. Set **only `SEED_ARCHIVE_URL`** on the base gallery service to that URL, **unsealed**. Save/deploy the settings and `exit` the temporary shell. The link expires after at most 90 days. Renew it with `link` from any trusted machine with the same bucket credentials. Replacing the object at the same key can make the new contents available through still-valid old links.
+### Set the initial or renewed link
+
+Check for the expiry message on stderr before pasting. Set **only `SEED_ARCHIVE_URL`** on the base gallery service to that URL, **unsealed**. Save/deploy the settings. The link expires after at most 90 days. Never post it in chat, GitHub or logs.
 
 ## 3. Plan and apply only the preview base
 

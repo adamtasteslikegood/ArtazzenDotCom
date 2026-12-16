@@ -154,6 +154,32 @@ By default, `/images` serves only fresh derivatives of approved artwork. Grids u
 
 **Cutover:** Only literal `PUBLIC_ORIGINALS=true` temporarily keeps direct approved original URLs working for backfill. Leave it unset for private delivery. Before promoting to production, finish intake, verify all expected previews and sitemap images, and review animated stills. Block edge refills, drain in-flight requests and purge all previously public originals (including historical URLs). Require confirmation of coverage or an approved zone-wide purge. Verify bare and versioned original URLs return 404 with `Cache-Control: no-store` at origin and through Cloudflare after lifting the block. If verification fails, restore the block and keep originals private. Deploying the app alone does not revoke cached copies.
 
+## Managing PR preview artwork
+
+Run `scripts/manage-seed.sh` from a trusted checkout, **not a Railway service**. It targets the existing `seed/images.tar` in the `staging-dev` bucket regardless of your linked environment. It never copies a service volume or changes Railway variables. Remote commands use your logged-in Railway CLI to retrieve staging bucket credentials in memory. No AWS exports or keys in the repo are needed.
+
+On each Mac, use Python 3.11+ and the Railway CLI with `railway api` support. The wrapper prefers the repo's `.venv`; set `PYTHON` to override.
+
+```bash
+python3 -m venv .venv  # only if you don't already have one
+.venv/bin/python -m pip install pillow jsonschema 'boto3>=1.36'
+railway login          # if not already signed in
+./scripts/manage-seed.sh download  # first time: populates ignored test_data/images/
+./scripts/manage-seed.sh status
+```
+
+Edit the folder, not the bucket. Save sidecars and registries as UTF-8 without a BOM. Each image needs a same-stem JSON sidecar. If `study.jpg` and `study.PNG` share `study.json`, keep the sidecar until you remove the last image with that stem. Update any collection covers and series references in `.curation/`. Include only approved, preview-safe works: anyone with the signed link can read the originals and metadata. Validation checks the schemas and rejects unexpected files, missing pairs, non-approved works, and EXIF GPS data. Review the content yourself too.
+
+```bash
+./scripts/manage-seed.sh validate       # offline
+./scripts/manage-seed.sh publish        # dry run: review the file list
+./scripts/manage-seed.sh publish --yes  # replace the shared archive
+```
+
+Download refuses to overwrite local work. Keep the adjacent `test_data/.images.etag` revision file. If another computer has published since your last download, run `./scripts/manage-seed.sh download --dir test_data/fresh`, reapply your edits there, and pass `--dir test_data/fresh` to validate, status and publish. Paths are relative to the repo root.
+
+Publishing keeps existing unexpired links working. To renew the 90-day link **without uploading**, run `./scripts/manage-seed.sh renew | pbcopy` on macOS. Paste it into the unsealed `SEED_ARCHIVE_URL` on the `pr-preview-base-env` gallery service. Never log or commit the link. New previews use the updated archive; existing volumes keep files already present, including removed works. Remove those separately if needed.
+
 ## Testing
 
 ```bash

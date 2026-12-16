@@ -18,7 +18,8 @@ start  What a PR environment runs to start: pull, then run the Procfile's
        nothing is pulled, so any environment can safely start this way.
 push   On a trusted machine: pack a local folder (artwork, sidecars, curation
        registries) into one archive, upload it to the bucket and print a
-       read-only link to it. Replaces the previous archive.
+       read-only link to it. Initial creation only: overwrites unconditionally.
+       For replacements use scripts/manage-seed.sh download, then publish --yes.
 link   Print a new read-only link to the archive already in the bucket.
 
 What an environment needs is the link, and nothing else:
@@ -55,11 +56,11 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, TextIO
 from urllib.parse import urlsplit
 
 logger = logging.getLogger("seed_images")
@@ -151,7 +152,7 @@ def is_pr_environment(environ: Mapping[str, str]) -> bool:
 
 
 def make_client(source: SeedSource) -> Any:
-    # Only push and link reach this, on a trusted machine: boto3 is not an
+    # Only trusted workstation commands reach this: boto3 is not an
     # application dependency and environments never hold these credentials.
     try:
         import boto3
@@ -534,11 +535,28 @@ def start(environ: Mapping[str, str]) -> None:
             logger.warning("Seed failed, starting without it: %s", exc)
     command = procfile_web_command()
     logger.info("Starting: %s", command)
-    sys.stdout.flush()
-    sys.stderr.flush()
+    # Best effort, each stream on its own: a log pipe whose reader has gone
+    # loses its records, and must not keep the app from starting.
+    for stream in (sys.stdout, sys.stderr):
+        with suppress(Exception):
+            stream.flush()
     # The Procfile line needs a shell ($PORT, quoting); it is the repo's own
     # file, not user input.
     os.execvp("sh", ["sh", "-c", f"exec {command}"])
+
+
+def split_stream_handlers(stdout: TextIO, stderr: TextIO) -> list[logging.Handler]:
+    """Handlers that write records below WARNING to stdout, the rest to stderr.
+
+    Railway marks every stderr line as an error, so INFO logged to stderr
+    (the logging default) shows up as errors in its log view. Same rule as
+    app.config.split_stream_handlers, which this script cannot import.
+    """
+    out = logging.StreamHandler(stdout)
+    out.addFilter(lambda record: record.levelno < logging.WARNING)
+    err = logging.StreamHandler(stderr)
+    err.setLevel(logging.WARNING)
+    return [out, err]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -562,7 +580,14 @@ def main(argv: list[str] | None = None) -> int:
     link_parser.add_argument("--days", type=int, default=MAX_LINK_DAYS, help=days_help)
 
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
+    # push and link print the link alone on stdout, so that it can be piped:
+    # all of their records stay on stderr.
+    out = sys.stderr if args.command in ("push", "link") else sys.stdout
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(levelname)s:%(name)s:%(message)s",
+        handlers=split_stream_handlers(out, sys.stderr),
+    )
 
     if args.command == "start":
         start(os.environ)

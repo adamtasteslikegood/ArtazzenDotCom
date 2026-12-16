@@ -341,7 +341,7 @@ def read_root(request: Request):
     Handles requests to the root URL ('/').
     It gets the list of artwork files and renders the index.html template.
     """
-    logger.info("Request received for root path ('/')")
+    logger.debug("Request received for root path ('/')")
     artwork_list = media.list_artworks()
 
     # Data to pass to the HTML template
