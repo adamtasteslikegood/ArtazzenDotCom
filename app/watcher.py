@@ -60,7 +60,8 @@ def _process_file(name: str) -> float | Literal["busy"] | None:
     if (config.IMAGES_DIR / name).is_symlink() or not path.is_file():
         ai_metadata._reset_auto_retry_budget(path)
         return None
-    media.ensure_derivatives(path)
+    if media.ensure_derivatives(path):
+        media.purge_pages()  # pages cached without these previews show a placeholder
     with ai_metadata._claim_request(path) as claimed:
         if not claimed:
             return "busy"
@@ -72,6 +73,8 @@ def _process_file(name: str) -> float | Literal["busy"] | None:
             data = sidecars._load_metadata(path, strict=True)
         if ai_metadata._auto_retry_due(path, data):
             data = ai_metadata._populate_missing_metadata(path, data)
+            if data.get("status") == "approved":
+                media.purge_pages()
         if ai_metadata._has_missing_ai_fields(data):
             return ai_metadata._next_retry_delay(path, data)
     return None
@@ -127,6 +130,7 @@ class Intake:
     async def changed(self, *names: str) -> None:
         names = tuple(dict.fromkeys(n for n in names if sidecars._allowed_image(n)))
         if names:
+            media.purge_pages()  # a committed change may alter any public page
             self._queue.update(dict.fromkeys(names))
             self._wake()
             await self._refresh(names)

@@ -27,15 +27,20 @@ async def lifespan(app: FastAPI):
     await asyncio.to_thread(_prepare_volume)
     if not media.purge_configured():
         logger.warning(
-            "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ZONE_ID is unset: images that "
-            "stop being public are not purged, so edge copies are capped at 1 day"
+            "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ZONE_ID is unset: nothing is "
+            "purged, so edge copies of images are capped at 1 day and of public "
+            "pages at 5 minutes"
         )
+    # A deploy can change templates. The volume keeps the previous deployment
+    # from overlapping this one, so no page from it is cached after this purge.
+    media.purge_pages()
     intake = app.state.intake = watcher.Intake()
     await intake.start()
     try:
         yield
     finally:
         await intake.close()
+        await asyncio.to_thread(media.flush_purges, drain=True)
 
 
 def create_app() -> FastAPI:
