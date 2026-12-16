@@ -76,8 +76,8 @@ Check for the expiry message on stderr before pasting. Set **only `SEED_ARCHIVE_
 Use Node.js 24 (the pinned Railway SDK requires Node 22+, tests use native TypeScript support) and Railway CLI 5.63.0+ for tracing (the SDK alone requires 5.42.1+). These steps were checked with CLI 5.81.1. From the repo root, logged into Railway:
 
 ```bash
-node --version
-railway --version
+node --version     # use v24+ for the tests; the SDK requires v22+
+railway --version  # v5.63.0+ for tracing
 npm ci --prefix .railway --ignore-scripts
 node --test .railway/railway.test.mjs
 railway link --project ArtazZen.com --environment pr-preview-base-env --service ArtazzenDotCom
