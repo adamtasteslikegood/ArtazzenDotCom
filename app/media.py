@@ -157,7 +157,9 @@ class CacheTagMiddleware:
                     if sent_tag == PAGES_TAG:
                         _queue_purge(sent_tag, "public pages")
                     else:
-                        await anyio.to_thread.run_sync(_requeue_image, sent_tag)
+                        # A disconnect must not skip the only durable record.
+                        with anyio.CancelScope(shield=True):
+                            await anyio.to_thread.run_sync(_requeue_image, sent_tag)
             finally:
                 if streaming:
                     with _generation_lock:
@@ -887,7 +889,11 @@ def _queue_purge(
     tag: str, what: str, ticket: str | None = None, since: int = 0
 ) -> None:
     with _purge_lock:
-        _purge_repeat.pop(tag, None)  # superseded: start a fresh pair
+        # Superseded: start a fresh pair. Work that could not record its own
+        # ticket carries the one it replaces, so that record still clears.
+        superseded = _purge_repeat.pop(tag, None) or _purge_pending.get(tag)
+        if ticket is None and superseded:
+            ticket = superseded.ticket
         _purge_pending[tag] = _Purge(what, ticket, since)
         if _purge_timer is None:
             _arm_purge()

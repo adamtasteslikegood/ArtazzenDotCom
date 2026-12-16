@@ -5244,6 +5244,63 @@ def test_late_ack_keeps_record_for_an_unrecorded_late_purge(tmp_path, monkeypatc
     assert not _outstanding(root)
 
 
+def test_unrecorded_late_purge_keeps_the_waiting_repeat_ticket(tmp_path, monkeypatch):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    tag = media.cache_tag("a.jpg")
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    with media.withdrawing(["a.jpg"]):
+        pass
+    timers[0].function()  # the ticketed repeat now waits
+    ticket = _outstanding(root)[tag]
+
+    def full_disk(tags):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(media, "_record_purges", full_disk)
+        media._requeue_image(tag)  # a late body ends; its record can't be saved
+    assert _outstanding(root) == {tag: ticket}
+    timers[1].function()
+    timers[2].function()
+    assert len(calls) == len(timers) == 3
+    assert not _outstanding(root)
+
+
+@pytest.mark.asyncio
+async def test_disconnected_image_response_still_requeues_its_late_purge(
+    tmp_path, monkeypatch
+):
+    import anyio
+    from starlette.responses import Response
+
+    root = _make_curation_root(tmp_path, monkeypatch)
+    tag = media.cache_tag("a.jpg")
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    image = Response(
+        b"old", headers={"Cache-Tag": tag, "Cache-Control": media.CACHE_IMMUTABLE}
+    )
+    with anyio.CancelScope() as disconnect:
+
+        async def send(message):
+            if message["type"] == "http.response.body":
+                with media.withdrawing(["a.jpg"]):
+                    pass
+                timers[0].function()
+                timers[1].function()
+                assert tag in _outstanding(root)
+                disconnect.cancel()
+
+        await media.CacheTagMiddleware(image)({"type": "http"}, None, send)
+    assert not media._image_streams
+    assert len(timers) == 3
+    timers[2].function()
+    timers[3].function()
+    assert len(calls) == 4
+    assert not _outstanding(root)
+
+
 def test_unconfirmed_purge_without_a_ticket_is_retried(monkeypatch):
     import httpx
 
