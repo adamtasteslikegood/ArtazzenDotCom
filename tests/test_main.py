@@ -5118,6 +5118,88 @@ def test_versioned_image_deleted_during_send_is_purged_after_body(
     assert authed_client.get(url).status_code == 404
 
 
+@pytest.mark.parametrize("requeue", ["persisted", "disk_full"])
+def test_withdrawal_stays_durable_while_an_older_image_response_drains(
+    authed_client, tmp_path, monkeypatch, requeue
+):
+    authed_client.portal.call(app.state.intake.idle)
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(root, "a.jpg")
+    media.ensure_derivatives(root / "a.jpg")
+    url = media.derivative_url("a.jpg", 480)
+    tag = media.cache_tag("a.jpg")
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    journal = {}
+
+    def full_disk(tags):
+        raise OSError("disk full")
+
+    async def stalled_download(scope, receive, send):
+        async def delayed_send(message):
+            if message["type"] == "http.response.body" and not calls:
+                deleted = await asyncio.to_thread(
+                    authed_client.post, "/admin/delete/a.jpg"
+                )
+                assert deleted.is_success
+                timers[0].function()
+                timers[1].function()
+                assert len(calls) == 2
+                # Both purges were confirmed, but this body can still reach
+                # the edge. A forced stop here must leave the ticket to replay.
+                journal.update(_outstanding(root))
+                if requeue == "disk_full":
+                    monkeypatch.setattr(media, "_record_purges", full_disk)
+            await send(message)
+
+        await app(scope, receive, delayed_send)
+
+    response = TestClient(stalled_download).get(url)
+    assert response.headers["cache-tag"] == tag
+    assert set(journal) == {tag}
+    assert not media._image_streams
+    timers[2].function()
+    timers[3].function()
+    assert calls[2][1]["json"] == calls[3][1]["json"] == {"tags": [tag]}
+    if requeue == "persisted":
+        assert not _outstanding(root)
+        return
+    # The late purge could not be recorded, so the original ticket stays.
+    assert _outstanding(root) == journal
+    _configure_purge(monkeypatch, calls)
+    media.recover_purges()
+    media.flush_purges(drain=True)
+    assert calls[-1][1]["json"] == {"tags": [tag]}
+    assert not _outstanding(root)
+
+
+def test_unconfirmed_purge_without_a_ticket_is_retried(monkeypatch):
+    import httpx
+
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    post = media.httpx.post
+    refused = []
+
+    def unconfirmed(url, **kwargs):
+        refused.append(kwargs["json"])
+        return httpx.Response(
+            200, json={"success": False}, request=httpx.Request("POST", url)
+        )
+
+    monkeypatch.setattr(media.httpx, "post", unconfirmed)
+    media.purge_public("a.jpg")  # e.g. a late purge whose journal write failed
+    timers[0].function()
+    timers[1].function()
+    tag = media.cache_tag("a.jpg")
+    assert refused == [{"tags": [tag]}] * 2
+    assert len(timers) == 3
+    monkeypatch.setattr(media.httpx, "post", post)
+    timers[2].function()
+    assert calls[0][1]["json"] == {"tags": [tag]}
+    assert len(timers) == 3
+
+
 @pytest.mark.parametrize("failure", ["http_500", "timeout"])
 def test_purge_failure_does_not_fail_admin_action(
     authed_client, tmp_path, monkeypatch, caplog, failure

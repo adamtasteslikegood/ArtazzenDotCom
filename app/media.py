@@ -97,6 +97,9 @@ def cache_tag(filename: str) -> str:
 _generation_lock = threading.Lock()
 _generation = 0
 _invalidated_at: dict[str, int] = {}
+# Cacheable image responses still sending, by tag. One that started before a
+# withdrawal keeps its ticket in the journal until it requeues a new purge.
+_image_streams: dict[str, int] = {}
 
 
 def _invalidate(tag: str) -> None:
@@ -119,17 +122,23 @@ class CacheTagMiddleware:
         with _generation_lock:
             started = _generation
         sent_tag: str | None = None
+        streaming: str | None = None
 
         def invalidated(tag: str) -> bool:
             with _generation_lock:
                 return _invalidated_at.get(tag, 0) > started
 
         async def send_checked(message: Message) -> None:
-            nonlocal sent_tag
+            nonlocal sent_tag, streaming
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 tag = headers.get("Cache-Tag")
-                if tag and invalidated(tag):
+                with _generation_lock:
+                    stale = bool(tag) and _invalidated_at.get(tag, 0) > started
+                    if tag and not stale and tag != PAGES_TAG:
+                        _image_streams[tag] = _image_streams.get(tag, 0) + 1
+                        streaming = tag
+                if stale:
                     headers["Cache-Control"] = "no-store"
                     del headers["Cache-Tag"]
                 else:
@@ -139,13 +148,21 @@ class CacheTagMiddleware:
         try:
             await self.app(scope, receive, send_checked)
         finally:
-            # Once headers have gone out, purge after the body drains. Don't
-            # advance the generation again: a late send isn't a new mutation.
-            if sent_tag and invalidated(sent_tag) and purge_configured():
-                if sent_tag == PAGES_TAG:
-                    _queue_purge(sent_tag, "public pages")
-                else:
-                    await anyio.to_thread.run_sync(_requeue_image, sent_tag)
+            try:
+                # Once headers have gone out, purge after the body drains. Don't
+                # advance the generation again: a late send isn't a new mutation.
+                if sent_tag and invalidated(sent_tag) and purge_configured():
+                    if sent_tag == PAGES_TAG:
+                        _queue_purge(sent_tag, "public pages")
+                    else:
+                        await anyio.to_thread.run_sync(_requeue_image, sent_tag)
+            finally:
+                if streaming:
+                    with _generation_lock:
+                        if _image_streams[streaming] > 1:
+                            _image_streams[streaming] -= 1
+                        else:
+                            del _image_streams[streaming]
 
 
 def page_headers() -> dict[str, str]:
@@ -809,10 +826,14 @@ def recover_purges() -> None:
 def _confirm_purges(batch: dict[str, _Purge]) -> None:
     with sidecars.sidecar_mutation_lock.held():
         pending = _read_purges()
+        with _generation_lock:
+            streaming = set(_image_streams)
         for tag, work in batch.items():
             # The network call held no lock. A newer withdrawal can have
-            # replaced this ticket even if the same image tag was sent.
-            if work.ticket and pending.get(tag) == work.ticket:
+            # replaced this ticket even if the same image tag was sent. A
+            # response from before the withdrawal can still reach the edge;
+            # it replaces this ticket when it ends, so keep it until then.
+            if work.ticket and pending.get(tag) == work.ticket and tag not in streaming:
                 del pending[tag]
         sidecars._atomic_write_json(_purge_journal(), pending)
 
@@ -894,13 +915,10 @@ def flush_purges(*, drain: bool = False) -> None:
                     timeout=10.0,
                 )
                 response.raise_for_status()
+                result = response.json()
+                if not isinstance(result, dict) or result.get("success") is not True:
+                    raise ValueError("Cloudflare did not confirm the purge")
                 if any(work.ticket for work in batch.values()):
-                    result = response.json()
-                    if (
-                        not isinstance(result, dict)
-                        or result.get("success") is not True
-                    ):
-                        raise ValueError("Cloudflare did not confirm the purge")
                     _confirm_purges(batch)
             except (httpx.HTTPError, OSError, ValueError) as exc:
                 logger.warning(
