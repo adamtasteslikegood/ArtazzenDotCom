@@ -383,6 +383,12 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(response, dict):
             response = {}
         code = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        if args.command == "publish" and code == 412:
+            print(
+                "Seed: Remote seed changed. Download to a new --dir and reconcile.",
+                file=sys.stderr,
+            )
+            return 1
         print(
             f"Seed failed: {type(exc).__name__} (HTTP {code or 'n/a'}).",
             file=sys.stderr,
