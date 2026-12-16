@@ -481,6 +481,14 @@ def test_security_headers_on_root(client: TestClient):
     assert response.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
 
 
+@pytest.mark.parametrize(
+    "path", ["/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"]
+)
+def test_api_schema_and_docs_are_not_served(client: TestClient, path: str):
+    """The schema lists every admin route, so FastAPI's defaults stay off."""
+    assert client.get(path).status_code == 404
+
+
 # ---------------------------------------------------------------------------
 # Admin authentication
 # ---------------------------------------------------------------------------

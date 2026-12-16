@@ -28,6 +28,10 @@ All notable changes to this project will be documented in this file.
 - `scripts/seed_images.py start`, the start command of pull-request previews, logs records below WARNING to stdout and warnings and errors to stderr, as the app has done since 0.6.1. Railway marks every stderr line as an error, so the seeder's routine lines (`Seeded /data/images: …`, `Starting: uvicorn …`) no longer show up as errors in a preview's deploy log. `pull` follows the same rule. `push` and `link` still send every record to stderr, because their stdout is the link alone.
 - `scripts/seed_images.py start` runs the web command even when the reader of its stdout or stderr has closed. The records are lost, but a flush that failed used to stop the script before the app started.
 
+### Security
+
+- The gallery no longer serves FastAPI's generated API schema and docs pages. `/openapi.json`, `/docs` and `/redoc` now answer 404. The schema was public and listed every route, including those under `/admin`; the admin routes themselves were always behind the password.
+
 ## [0.6.1] - 2026-12-13
 
 ### Changed
