@@ -18,6 +18,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _page(request: Request, template: str, context: dict[str, Any]) -> Response:
+    """Render a public page with the cache headers all public pages share."""
+    return config.templates.TemplateResponse(
+        request, template, context, headers=media.page_headers()
+    )
+
+
 @router.get("/robots.txt", response_class=PlainTextResponse)
 async def robots_txt():
     sitemap_url = f"{config.SITE_URL.rstrip('/')}/sitemap.xml"
@@ -102,7 +109,9 @@ def sitemap_xml():
             )
 
     xml = ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
-    return Response(content=xml, media_type="application/xml")
+    return Response(
+        content=xml, media_type="application/xml", headers=media.page_headers()
+    )
 
 
 def _artwork_paths(name: str) -> list[Path]:
@@ -154,7 +163,7 @@ def collections_index(request: Request):
             {"name": "Collections", "path": "/collections"},
         ],
     )
-    return config.templates.TemplateResponse(
+    return _page(
         request,
         "collections_index.html",
         {**context, "collections": collections, "gallery_title": config.GALLERY_TITLE},
@@ -183,7 +192,7 @@ def collection_detail(request: Request, slug: str):
             ],
         ],
     )
-    return config.templates.TemplateResponse(
+    return _page(
         request,
         "collection_detail.html",
         {
@@ -310,7 +319,7 @@ def artwork_detail(request: Request, image_filename: str):
             ),
         },
     )
-    return config.templates.TemplateResponse(
+    return _page(
         request,
         "artwork_detail.html",
         {
@@ -351,7 +360,7 @@ def read_root(request: Request):
             breadcrumbs=[{"name": "Gallery", "path": "/"}],
         )
     )
-    return config.templates.TemplateResponse(request, "index.html", context)
+    return _page(request, "index.html", context)
 
 
 def _join_feature() -> dict[str, Any] | None:
@@ -394,4 +403,4 @@ def join(request: Request):
             ],
         )
     )
-    return config.templates.TemplateResponse(request, "join.html", context)
+    return _page(request, "join.html", context)

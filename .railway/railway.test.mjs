@@ -12,6 +12,7 @@ for (const name of ['pr-preview-base-env', 'staging-dev', 'production']) {
     assert.equal(resources.length, 2);
     const gallery = resources.find((r) => r.name === 'ArtazzenDotCom');
     const volume = resources.find((r) => r.name === 'artazzendotcom-volume');
+    assert.equal(gallery.tracing.enabled, true);
     const mount = gallery.volumeAttachments[volume.name];
     assert.equal(mount.volume, volume.address);
     assert.equal(mount.mountPath, '/data/images');
@@ -27,12 +28,13 @@ for (const name of ['pr-preview-base-env', 'staging-dev', 'production']) {
       assert.deepEqual(Object.keys(vars).sort(), [
         'ADMIN_PASSWORD', 'ADMIN_USERNAME', 'AI_METADATA_ENABLED', 'IMAGES_DIR',
         'MY_OPENAI_API_KEY', 'OPENAI_IMAGE_METADATA_MAX_TOKENS',
-        'OPENAI_IMAGE_METADATA_TEMPERATURE', 'OPENAI_TIMEOUT_SECONDS', 'SEED_ARCHIVE_URL',
+        'OPENAI_TIMEOUT_SECONDS', 'SEED_ARCHIVE_URL',
       ]);
     } else {
       assert.equal(gallery.deploy?.startCommand, undefined);
       assert.equal(vars.SEED_ARCHIVE_URL, undefined);
       assert.equal(vars.AWS_SECRET_ACCESS_KEY.type, 'preserve');
+      assert.equal(vars.OPENAI_IMAGE_METADATA_TEMPERATURE.type, 'preserve');
       assert.equal(vars.MY_OPENAI_API_KEY.type, 'preserve');
       assert.equal('CLOUDFLARE_API_TOKEN' in vars, name === 'production');
     }

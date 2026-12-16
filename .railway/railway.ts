@@ -36,8 +36,9 @@ export default defineRailway((ctx) => {
     ADMIN_USERNAME: preserve(),
     AI_METADATA_ENABLED: preserve(),
     IMAGES_DIR: preserve(),
+    // On the base this must be a separate, revocable key for trusted PRs.
+    MY_OPENAI_API_KEY: preserve(),
     OPENAI_IMAGE_METADATA_MAX_TOKENS: preserve(),
-    OPENAI_IMAGE_METADATA_TEMPERATURE: preserve(),
     OPENAI_TIMEOUT_SECONDS: preserve(),
   };
   if (isPreviewBase) {
@@ -45,18 +46,15 @@ export default defineRailway((ctx) => {
     // "Seeding preview images"). Set it on pr-preview-base-env, unsealed,
     // before the first plan; previews copy it. Never set it in production.
     env.SEED_ARCHIVE_URL = preserve();
-    // Trusted PRs only: the base must hold its own revocable preview key,
-    // never a reference to the staging or production key.
-    env.MY_OPENAI_API_KEY = preserve();
   } else {
-    // Keep bucket credentials and the generic OpenAI key out of previews.
+    // Keep bucket credentials and the generic OpenAI key out of PR code.
     env.AWS_ACCESS_KEY_ID = preserve();
     env.AWS_DEFAULT_REGION = preserve();
     env.AWS_ENDPOINT_URL = preserve();
     env.AWS_SECRET_ACCESS_KEY = preserve();
-    env.S3_BUCKET_NAME = preserve();
-    env.MY_OPENAI_API_KEY = preserve();
     env.OPENAI_API_KEY = preserve();
+    env.OPENAI_IMAGE_METADATA_TEMPERATURE = preserve();
+    env.S3_BUCKET_NAME = preserve();
   }
   if (isProduction) {
     // Set only in production (as of 2026-11-30).
@@ -74,6 +72,7 @@ export default defineRailway((ctx) => {
   });
   const gallery = service('ArtazzenDotCom', {
     build: { builder: 'RAILPACK', buildEnvironment: 'V3' },
+    tracing: { enabled: true },
     volumeMounts: { '/data/images': images },
     ...(isPreviewBase ? { start: SEEDING_START_COMMAND } : {}),
     env,

@@ -31,9 +31,9 @@ In **ArtazZen.com → pr-preview-base-env → ArtazzenDotCom → Variables** che
 
 **AI testing:** Only give the base an unsealed `MY_OPENAI_API_KEY` if every PR that inherits it is trusted. Use a dedicated key such as `artazzen_pr_preview`, separate from `artazzen_dev` and production. Restrict permissions and use a separate OpenAI project for independent usage and rate limits. If untrusted branches can run, leave the base key unset and add it only to a trusted preview. Never share the key in a PR or log.
 
-`AI_METADATA_ENABLED` is an app default, not access control. Saved admin settings override defaults, and branch code can use an inherited key directly. Revoke the key in OpenAI to cut off access across existing previews. `OPENAI_IMAGE_METADATA_TEMPERATURE` is optional (default `0.6`, omitted for reasoning models).
+`AI_METADATA_ENABLED` is an app default, not access control. Saved admin settings override defaults, and branch code can use an inherited key directly. Revoke the key in OpenAI to cut off access across existing previews. Leave `OPENAI_IMAGE_METADATA_TEMPERATURE` unset on the preview base (default `0.6`, omitted for reasoning models).
 
-No production changes are required. Non-secret AI tuning settings can stay. Leave `PORT` to Railway. Never put bucket credentials on the gallery to seed it. Check existing previews separately: switching the base does not scrub old environments. If a production key reached PR code, rotate it at the provider and update the legitimate consumers.
+No production changes are required. The token limit and timeout can stay. Leave `PORT` to Railway. Never put bucket credentials on the gallery to seed it. Check existing previews separately: switching the base does not scrub old environments. If a production key reached PR code, rotate it at the provider and update the legitimate consumers.
 
 ## 2. Publish once or renew the link
 
@@ -71,9 +71,9 @@ Check for the expiry message on stderr before pasting. Set **only `SEED_ARCHIVE_
 
 ## 3. Plan and apply only the preview base
 
-`railway.ts` replaces `railway.json`. A merge does **not** apply IaC. The `ArtazzenDotCom` partial declares Railpack V3, the gallery, its existing `artazzendotcom-volume` (5000 MB, `us-east4-eqdc4a`, `/data/images`) and managed variables. It does not manage the upscaler or buckets. Omitting the volume attachment can detach it. `preserve()` retains a value already in Railway; it neither creates a missing secret nor validates it. Undeclared variables can be **deleted** by an apply.
+`railway.ts` replaces `railway.json`. A merge does **not** apply IaC. The `ArtazzenDotCom` partial declares Railpack V3, gallery tracing, its existing `artazzendotcom-volume` (5000 MB, `us-east4-eqdc4a`, `/data/images`) and managed variables. It does not manage the upscaler or buckets. Omitting the volume attachment can detach it. `preserve()` retains a value already in Railway; it neither creates a missing secret nor validates it. Undeclared variables can be **deleted** by an apply.
 
-Use Node.js 24 (the pinned Railway SDK requires Node 22+, tests use native TypeScript support) and Railway CLI 5.42.1+; these steps were checked with CLI 5.81.1. From the repo root, logged into Railway:
+Use Node.js 24 (the pinned Railway SDK requires Node 22+, tests use native TypeScript support) and Railway CLI 5.63.0+ for tracing (the SDK alone requires 5.42.1+). These steps were checked with CLI 5.81.1. From the repo root, logged into Railway:
 
 ```bash
 node --version
@@ -86,7 +86,7 @@ railway config migrate status
 railway config plan
 ```
 
-Confirm the exact project, environment and service. If migration status still lists the service, stop and review its legacy Config File setting before any cutover. Do not apply against staging, production or a PR. After step 1, expect only the base start command (and possibly a partial ownership claim). **Stop on any deletion, volume change, unexpected variable change or other service.** Do not force a destructive plan. Correct the dashboard/config discrepancy first and re-plan.
+Confirm the exact project, environment and service. If migration status still lists the service, stop and review its legacy Config File setting before any cutover. Do not apply against staging, production or a PR. After step 1, expect only the base start command (and possibly a partial ownership claim). **Stop on any deletion, volume or tracing change, unexpected variable change or other service.** Do not force a destructive plan. Correct the dashboard/config discrepancy first and re-plan.
 
 Only after approval, run `railway config apply` against that same base. Read back the gallery's start command and mount. The command runs `python scripts/seed_images.py start` or falls back to the Procfile's uvicorn line on older branches without the script. The base itself should log `Seed skipped: not a pull-request environment.` Staging and production keep the Procfile.
 

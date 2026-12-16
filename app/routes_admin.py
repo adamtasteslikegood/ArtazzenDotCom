@@ -144,6 +144,7 @@ def api_new_files(
 async def reconcile_images(request: Request, _: None = Depends(_verify_admin)):
     """Schedule discovery for out-of-band volume changes."""
     await watcher.reconcile(request)
+    media.purge_pages()  # the out-of-band change may already show on public pages
     return {"status": "scheduled"}
 
 

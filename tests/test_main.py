@@ -9,6 +9,7 @@ import time
 from contextlib import asynccontextmanager
 from html import unescape
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import quote, urlparse
 from xml.etree import ElementTree
@@ -1891,6 +1892,23 @@ def test_railway_iac_replaces_legacy_config():
     assert not (REPO_ROOT / "railway.json").exists()
     assert not (REPO_ROOT / "railway.toml").exists()
     assert (REPO_ROOT / ".railway" / "railway.ts").is_file()
+
+
+def test_railway_iac_keeps_bucket_and_openai_keys_off_the_preview_base():
+    source = (REPO_ROOT / ".railway" / "railway.ts").read_text()
+    shared = source[
+        source.index("const env: Record<string, VariableValue> = {") : source.index(
+            "if (isPreviewBase) {"
+        )
+    ]
+    preview_base = source[
+        source.index("if (isPreviewBase) {") : source.index("} else {")
+    ]
+    elsewhere = source[source.index("} else {") : source.index("if (isProduction) {")]
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY"):
+        assert f"    {name}: preserve()" not in shared
+        assert f"env.{name} = " not in preview_base
+        assert f"env.{name} = preserve();" in elsewhere
 
 
 def _railway_iac_start_command() -> str:
@@ -4248,8 +4266,30 @@ def _derived_size(name, width):
 
 
 def _configure_purge(monkeypatch, calls, *, status_code=200, error=None):
-    """Enable Cloudflare purge with a stubbed HTTP call recorded in `calls`."""
+    """Enable Cloudflare purge with a stubbed HTTP call recorded in `calls`.
+
+    Queued purges are sent only by `media.flush_purges()`: the purge timer is
+    replaced by one that never fires. Returns the timers the queue created.
+    """
     import httpx
+
+    timers = []
+
+    class Timer:
+        def __init__(self, interval, function):
+            self.interval, self.function = interval, function
+            timers.append(self)
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+
+    monkeypatch.setattr(media, "threading", SimpleNamespace(Timer=Timer))
+    monkeypatch.setattr(media, "_purge_pending", {})
+    monkeypatch.setattr(media, "_purge_timer", None)
+    monkeypatch.setattr(media, "_purge_sent_at", float("-inf"))
 
     monkeypatch.setattr(gallery_app.config, "CLOUDFLARE_API_TOKEN", "token")
     monkeypatch.setattr(gallery_app.config, "CLOUDFLARE_ZONE_ID", "zone")
@@ -4261,6 +4301,7 @@ def _configure_purge(monkeypatch, calls, *, status_code=200, error=None):
         return httpx.Response(status_code, request=httpx.Request("POST", url))
 
     monkeypatch.setattr(media.httpx, "post", fake_post)
+    return timers
 
 
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
@@ -4757,8 +4798,9 @@ def test_soft_delete_removes_derivatives_and_purges(
     assert not media.derivative_path("a.jpg", 1600).exists()
     assert not media.derivative_path("a.jpg", 2560).exists()
     assert (image_root / ".trash" / "a.jpg").is_file()
+    media.flush_purges()
     assert len(calls) == 1
-    assert calls[0][1]["json"] == {"tags": [media.cache_tag("a.jpg")]}
+    assert calls[0][1]["json"] == {"tags": [media.cache_tag("a.jpg"), media.PAGES_TAG]}
 
 
 def test_corrupt_image_falls_back_to_placeholder(client, tmp_path, monkeypatch, caplog):
@@ -4849,11 +4891,13 @@ def test_unapprove_purges_cdn_by_tag(authed_client, client, tmp_path, monkeypatc
 
     response = authed_client.post("/admin/unapprove/a.jpg")
     assert response.status_code == 200
+    assert calls == []  # queued: the image and the pages go in one request
+    media.flush_purges()
     assert len(calls) == 1
     url, kwargs = calls[0]
     assert url == "https://api.cloudflare.com/client/v4/zones/zone/purge_cache"
     assert kwargs["headers"] == {"Authorization": "Bearer token"}
-    assert kwargs["json"] == {"tags": [media.cache_tag("a.jpg")]}
+    assert kwargs["json"] == {"tags": [media.cache_tag("a.jpg"), media.PAGES_TAG]}
     assert kwargs["timeout"] == 10.0
     assert client.get(social).status_code == 404
 
@@ -4874,9 +4918,10 @@ def test_purge_failure_does_not_fail_admin_action(
 
     with caplog.at_level("WARNING", logger="app.media"):
         response = authed_client.post("/admin/unapprove/a.jpg")
+        media.flush_purges()
     assert response.status_code == 200
     assert len(calls) == 1
-    assert "CDN purge failed for a.jpg" in caplog.text
+    assert "CDN purge failed for a.jpg, public pages" in caplog.text
     assert json.loads((image_root / "a.json").read_text())["status"] == "pending"
 
 
@@ -4890,7 +4935,286 @@ def test_purge_skipped_when_cloudflare_unconfigured(
     monkeypatch.setattr(gallery_app.config, "CLOUDFLARE_ZONE_ID", "")
 
     assert authed_client.post("/admin/unapprove/a.jpg").status_code == 200
+    media.flush_purges()
     assert calls == []
+
+
+# Public pages: edge cache headers and purge
+# ---------------------------------------------------------------------------
+
+
+def _record_page_purges(monkeypatch):
+    purges = []
+    monkeypatch.setattr(media, "purge_pages", lambda: purges.append(True))
+    return purges
+
+
+def test_public_pages_are_edge_cacheable_under_one_tag(client, tmp_path, monkeypatch):
+    _curation_fixture(tmp_path, monkeypatch)
+    _configure_purge(monkeypatch, [])
+    for path in (
+        "/",
+        "/collections",
+        "/collections/flora",
+        "/artwork/a.jpg",
+        "/artwork/a.jpg?from=flora",
+        "/join",
+        "/sitemap.xml",
+    ):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert (
+            response.headers["cache-control"] == "public, max-age=0, s-maxage=604800"
+        ), path
+        assert response.headers["cache-tag"] == media.PAGES_TAG, path
+
+
+def test_public_pages_leave_the_edge_soon_without_purge(client, tmp_path, monkeypatch):
+    _curation_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(gallery_app.config, "CLOUDFLARE_API_TOKEN", "")
+    response = client.get("/")
+    assert response.headers["cache-control"] == "public, max-age=0, s-maxage=300"
+    assert response.headers["cache-tag"] == media.PAGES_TAG
+
+
+def test_admin_and_missing_pages_are_not_edge_cacheable(
+    authed_client, client, tmp_path, monkeypatch
+):
+    _curation_fixture(tmp_path, monkeypatch)
+    _configure_purge(monkeypatch, [])
+    for response in (
+        authed_client.get("/admin"),
+        authed_client.get("/admin/api/new-files"),
+        client.get("/admin", headers={"Authorization": ""}),
+    ):
+        assert response.headers["cache-control"] == "no-store"
+        assert "cache-tag" not in response.headers
+    missing = client.get("/artwork/hidden.jpg")
+    assert missing.status_code == 404
+    assert "cache-tag" not in missing.headers
+    assert "s-maxage" not in missing.headers.get("cache-control", "")
+
+
+@pytest.mark.parametrize(
+    "method_path_body",
+    [
+        ("/admin/metadata/new.jpg", {"data": {"title": "T", "action": "save"}}),
+        ("/admin/unapprove/a.jpg", {}),
+        ("/admin/delete/a.jpg", {}),
+        (
+            "/admin/api/collections",
+            {"json": {"action": "create", "collection": {"id": "x", "title": "X"}}},
+        ),
+        (
+            "/admin/api/collections",
+            {"json": {"action": "update", "collection": {"id": "flora", "title": "F"}}},
+        ),
+        (
+            "/admin/api/series",
+            {"json": {"action": "delete", "series": {"id": "orchid-edits"}}},
+        ),
+        ("/admin/reconcile", {}),
+    ],
+    ids=lambda case: f"{case[0]} {next(iter(case[1].get('json', {}).values()), '')}",
+)
+def test_committed_admin_changes_purge_public_pages(
+    authed_client, tmp_path, monkeypatch, method_path_body
+):
+    image_root = _curation_fixture(tmp_path, monkeypatch)
+    _add_image(image_root, "new.jpg", status="pending")
+    # Leave only the request's own purge: intake work purges on its own.
+    monkeypatch.setattr(gallery_app.watcher, "_process_file", lambda name: None)
+    purges = _record_page_purges(monkeypatch)
+
+    path, body = method_path_body
+    response = authed_client.post(path, follow_redirects=False, **body)
+    assert response.status_code < 400
+    assert purges
+
+
+def test_read_only_requests_do_not_purge_public_pages(
+    authed_client, client, tmp_path, monkeypatch
+):
+    _curation_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(gallery_app.watcher, "_process_file", lambda name: None)
+    purges = _record_page_purges(monkeypatch)
+    for response in (
+        client.get("/"),
+        client.get("/artwork/a.jpg"),
+        client.get("/sitemap.xml"),
+        authed_client.get("/admin"),
+        authed_client.get("/admin/api/collections"),
+    ):
+        assert response.status_code == 200
+    assert purges == []
+
+
+def test_startup_purges_public_pages(tmp_path, monkeypatch):
+    _make_curation_root(tmp_path, monkeypatch)
+    gallery_app.curation.ensure_registries()
+    purges = _record_page_purges(monkeypatch)
+    with TestClient(gallery_app.create_app()):
+        assert purges == [True]
+
+
+def test_intake_purges_pages_when_it_builds_previews(tmp_path, monkeypatch):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(image_root, "a.jpg", status="pending")
+    purges = _record_page_purges(monkeypatch)
+
+    gallery_app.watcher._process_file("a.jpg")
+    assert purges == [True]
+    gallery_app.watcher._process_file("a.jpg")  # previews are fresh: nothing new
+    assert purges == [True]
+
+
+@pytest.mark.parametrize("status, purged", [("approved", True), ("pending", False)])
+def test_intake_purges_pages_when_ai_fills_a_public_work(
+    tmp_path, monkeypatch, status, purged
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(image_root, "a.jpg", status=status)
+    media.ensure_derivatives(image_root / "a.jpg")
+    ai = gallery_app.ai_metadata
+    monkeypatch.setattr(ai, "_auto_retry_due", lambda path, data: True)
+    monkeypatch.setattr(
+        ai, "_populate_missing_metadata", lambda path, data: {**data, "caption": "x"}
+    )
+    monkeypatch.setattr(ai, "_has_missing_ai_fields", lambda data: False)
+    purges = _record_page_purges(monkeypatch)
+
+    gallery_app.watcher._process_file("a.jpg")
+    assert bool(purges) is purged
+
+
+def test_purges_share_one_request_and_keep_their_distance(monkeypatch):
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+
+    media.purge_pages()
+    media.purge_public("a.jpg")
+    media.purge_pages()
+    assert calls == []
+    assert [timer.interval for timer in timers] == [media.PURGE_SETTLE]
+    timers[0].function()
+    assert [kwargs["json"] for _, kwargs in calls] == [
+        {"tags": [media.cache_tag("a.jpg"), media.PAGES_TAG]}
+    ]
+
+    media.purge_pages()  # the next request waits out the rest of the interval
+    assert len(calls) == 1 and len(timers) == 2
+    assert media.PURGE_INTERVAL - 1 < timers[1].interval <= media.PURGE_INTERVAL
+    media.flush_purges()
+    assert len(calls) == 2
+    media.flush_purges()  # nothing queued: nothing sent
+    assert len(calls) == 2
+
+
+def test_more_tags_than_one_request_holds_wait_for_the_next(monkeypatch):
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    for number in range(media.PURGE_BATCH + 5):
+        media.purge_public(f"{number}.jpg")
+
+    media.flush_purges()
+    assert [len(kwargs["json"]["tags"]) for _, kwargs in calls] == [media.PURGE_BATCH]
+    assert len(timers) == 2  # the rest is scheduled, an interval later
+    media.flush_purges()
+    assert [len(kwargs["json"]["tags"]) for _, kwargs in calls][1:] == [5]
+
+
+def test_shutdown_drains_every_queued_batch_until_one_fails(monkeypatch):
+    import httpx
+
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    for number in range(2 * media.PURGE_BATCH + 5):
+        media.purge_public(f"{number}.jpg")
+    media.flush_purges(drain=True)
+    assert [len(kwargs["json"]["tags"]) for _, kwargs in calls] == [100, 100, 5]
+    assert len(timers) == 1  # nothing is left to a timer that dies with the process
+
+    failed = []
+    _configure_purge(monkeypatch, failed, error=httpx.ConnectError("down"))
+    for number in range(2 * media.PURGE_BATCH):
+        media.purge_public(f"{number}.jpg")
+    media.flush_purges(drain=True)
+    assert len(failed) == 1  # one timeout at most, however much is queued
+
+
+def test_shutdown_waits_for_a_purge_the_timer_is_still_sending(monkeypatch):
+    import httpx
+
+    calls = []
+    _configure_purge(monkeypatch, calls)
+    sending, finish = threading.Event(), threading.Event()
+
+    def slow_post(url, **kwargs):
+        calls.append(kwargs["json"]["tags"])
+        sending.set()
+        assert finish.wait(5)
+        return httpx.Response(200, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(media.httpx, "post", slow_post)
+    media.purge_public("a.jpg")
+    timer = threading.Thread(target=media.flush_purges)
+    timer.start()
+    assert sending.wait(5)
+
+    media.purge_pages()
+    shutdown = threading.Thread(target=media.flush_purges, kwargs={"drain": True})
+    shutdown.start()
+    shutdown.join(0.2)
+    assert shutdown.is_alive() and len(calls) == 1  # no second request yet
+
+    finish.set()
+    timer.join(5)
+    shutdown.join(5)
+    assert not shutdown.is_alive()
+    assert calls == [[media.cache_tag("a.jpg")], [media.PAGES_TAG]]
+
+
+def test_a_command_sends_its_queued_purges_when_it_exits(tmp_path):
+    import subprocess
+    import sys
+
+    sent = tmp_path / "sent"
+    code = """
+import sys, httpx
+from app import config, media
+config.CLOUDFLARE_API_TOKEN = config.CLOUDFLARE_ZONE_ID = "x"
+def post(url, **kwargs):
+    open(sys.argv[1], "w").write(",".join(kwargs["json"]["tags"]))
+    return httpx.Response(200, request=httpx.Request("POST", url))
+media.httpx.post = post
+media.purge_pages()
+"""
+    subprocess.run(
+        [sys.executable, "-c", code, str(sent)],
+        cwd=Path(__file__).parent.parent,
+        check=True,
+        timeout=30,
+    )
+    assert sent.read_text() == media.PAGES_TAG
+
+
+def test_page_purge_does_nothing_without_cloudflare(monkeypatch):
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    monkeypatch.setattr(gallery_app.config, "CLOUDFLARE_API_TOKEN", "")
+
+    media.purge_pages()
+    media.flush_purges()
+    assert calls == [] and timers == []
+
+
+def test_shutdown_sends_queued_purges(tmp_path, monkeypatch):
+    _make_curation_root(tmp_path, monkeypatch)
+    calls = []
+    _configure_purge(monkeypatch, calls)
+    with TestClient(gallery_app.create_app()):
+        assert calls == []
+    assert [kwargs["json"] for _, kwargs in calls] == [{"tags": [media.PAGES_TAG]}]
 
 
 def test_grids_use_thumbnails_and_detail_uses_display(client, tmp_path, monkeypatch):
