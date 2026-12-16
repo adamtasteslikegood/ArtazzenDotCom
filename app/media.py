@@ -8,11 +8,14 @@ import re
 import tempfile
 import threading
 import time
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote
+from uuid import uuid4
 
 import anyio
 import httpx
@@ -139,7 +142,10 @@ class CacheTagMiddleware:
             # Once headers have gone out, purge after the body drains. Don't
             # advance the generation again: a late send isn't a new mutation.
             if sent_tag and invalidated(sent_tag) and purge_configured():
-                _queue_purge(sent_tag, sent_tag)
+                if sent_tag == PAGES_TAG:
+                    _queue_purge(sent_tag, "public pages")
+                else:
+                    await anyio.to_thread.run_sync(_requeue_image, sent_tag)
 
 
 def page_headers() -> dict[str, str]:
@@ -705,12 +711,118 @@ def purge_configured() -> bool:
     return bool(config.CLOUDFLARE_API_TOKEN and config.CLOUDFLARE_ZONE_ID)
 
 
+class _Purge(NamedTuple):
+    what: str  # log description
+    ticket: str | None = None  # identifies a specific durable withdrawal
+
+
 _purge_lock = threading.Lock()
 _purge_sending = threading.Lock()  # one request at a time; shutdown waits its turn
-_purge_pending: dict[str, str] = {}  # cache tag -> what it is, for the log
-_purge_repeat: dict[str, str] = {}  # tags sent once, waiting for their second purge
+_purge_pending: dict[str, _Purge] = {}
+_purge_repeat: dict[str, _Purge] = {}  # tags waiting for their second purge
 _purge_timer: threading.Timer | None = None
 _purge_sent_at = float("-inf")
+
+
+def _purge_journal() -> Path:
+    return config.IMAGES_DIR / ".curation" / "pending-purges.json"
+
+
+def _read_purges() -> dict[str, str]:
+    """Read under the sidecar lock. Never treat a damaged journal as empty."""
+    path = _purge_journal()
+    if path.parent.is_symlink():
+        raise ValueError("Invalid purge journal directory")
+    try:
+        pending = sidecars._read_sidecar(path)
+    except FileNotFoundError:
+        return {}
+    if not all(
+        re.fullmatch(r"img-[0-9a-f]{16}", tag)
+        and isinstance(ticket, str)
+        and re.fullmatch(r"[0-9a-f]{32}", ticket)
+        for tag, ticket in pending.items()
+    ):
+        raise ValueError("Invalid image purge journal")
+    return pending
+
+
+def _record_purges(tags: Collection[str]) -> str:
+    pending = _read_purges()
+    ticket = uuid4().hex
+    pending.update(dict.fromkeys(tags, ticket))
+    sidecars._atomic_write_json(_purge_journal(), pending)
+    return ticket
+
+
+def _requeue_image(tag: str) -> None:
+    """A late response can finish after both original purges were confirmed."""
+    with sidecars.sidecar_mutation_lock.held():
+        try:
+            ticket = _record_purges([tag])
+        except (OSError, ValueError) as exc:
+            # The body was already sent. Still attempt the in-memory purge.
+            logger.error("Cannot persist late purge for %s: %s", tag, exc)
+            ticket = None
+        _queue_purge(tag, tag, ticket)
+
+
+class PurgeUnavailable(HTTPException):
+    """A withdrawal cannot be recorded safely before the local change."""
+
+
+@contextmanager
+def withdrawing(names: Collection[str]) -> Iterator[None]:
+    """Journal before a visibility change; never let the sender see it mid-commit."""
+    with sidecars.sidecar_mutation_lock.held():
+        ticket = None
+        if names and purge_configured():
+            try:
+                ticket = _record_purges([cache_tag(name) for name in names])
+            except (OSError, ValueError) as exc:
+                logger.error("Cannot record image purges: %s", exc)
+                raise PurgeUnavailable(
+                    503, "Cannot safely schedule image removal"
+                ) from exc
+        try:
+            yield
+        finally:
+            # Even a partial move or failed rollback can leave artwork private.
+            for name in names:
+                purge_public(name, ticket)
+
+
+def recover_purges() -> None:
+    """Replay interrupted withdrawals, including those awaiting their repeat."""
+    if not purge_configured():
+        return
+    with sidecars.sidecar_mutation_lock.held():
+        try:
+            pending = _read_purges()
+        except (OSError, ValueError) as exc:
+            logger.error("Cannot recover image purges: %s", exc)
+            return
+        for tag, ticket in pending.items():
+            _queue_purge(tag, tag, ticket)
+
+
+def _confirm_purges(batch: dict[str, _Purge]) -> None:
+    with sidecars.sidecar_mutation_lock.held():
+        pending = _read_purges()
+        for tag, work in batch.items():
+            # The network call held no lock. A newer withdrawal can have
+            # replaced this ticket even if the same image tag was sent.
+            if work.ticket and pending.get(tag) == work.ticket:
+                del pending[tag]
+        sidecars._atomic_write_json(_purge_journal(), pending)
+
+
+def _retry_images(batch: dict[str, _Purge]) -> None:
+    with _purge_lock:
+        for tag in batch.keys() - _purge_pending.keys() - {PAGES_TAG}:
+            _purge_repeat.setdefault(tag, batch[tag])
+        if _purge_repeat and _purge_timer is None:
+            _arm_purge()
 
 
 def _arm_purge() -> None:
@@ -722,14 +834,15 @@ def _arm_purge() -> None:
     _purge_timer.start()
 
 
-def _queue_purge(tag: str, what: str) -> None:
+def _queue_purge(tag: str, what: str, ticket: str | None = None) -> None:
     with _purge_lock:
-        _purge_pending[tag] = what
+        _purge_repeat.pop(tag, None)  # superseded: start a fresh pair
+        _purge_pending[tag] = _Purge(what, ticket)
         if _purge_timer is None:
             _arm_purge()
 
 
-def _take_purge_batch(*, final: bool) -> dict[str, str]:
+def _take_purge_batch(*, final: bool) -> dict[str, _Purge]:
     """Claim the next request's tags and, unless `final`, schedule what is left.
 
     New tags go first and are kept for a second purge; `final` skips that,
@@ -749,14 +862,15 @@ def _take_purge_batch(*, final: bool) -> dict[str, str]:
             tag: _purge_repeat.pop(tag)
             for tag in sorted(_purge_repeat)[: PURGE_BATCH - len(first)]
         }
-        batch = first | again
-        if batch:
+        if first or again:
             _purge_sent_at = time.monotonic()
         if not final:
             _purge_repeat.update(first)
+            # Only the repeat (or final shutdown drain) may retire a ticket.
+            first = {tag: _Purge(work.what) for tag, work in first.items()}
             if _purge_pending or _purge_repeat:
                 _arm_purge()
-        return batch
+        return first | again
 
 
 def flush_purges(*, drain: bool = False) -> None:
@@ -780,10 +894,22 @@ def flush_purges(*, drain: bool = False) -> None:
                     timeout=10.0,
                 )
                 response.raise_for_status()
-            except httpx.HTTPError as exc:
+                if any(work.ticket for work in batch.values()):
+                    result = response.json()
+                    if (
+                        not isinstance(result, dict)
+                        or result.get("success") is not True
+                    ):
+                        raise ValueError("Cloudflare did not confirm the purge")
+                    _confirm_purges(batch)
+            except (httpx.HTTPError, OSError, ValueError) as exc:
                 logger.warning(
-                    "CDN purge failed for %s: %s", ", ".join(batch.values()), exc
+                    "CDN purge failed for %s: %s",
+                    ", ".join(work.what for work in batch.values()),
+                    exc,
                 )
+                if not drain:
+                    _retry_images(batch)
                 return
             if not drain:
                 return
@@ -793,7 +919,7 @@ def flush_purges(*, drain: bool = False) -> None:
 atexit.register(flush_purges, drain=True)
 
 
-def purge_public(filename: str) -> None:
+def purge_public(filename: str, ticket: str | None = None) -> None:
     """Queue an image and its derivatives for removal from the Cloudflare edge.
 
     Called after an image stops being public.
@@ -803,7 +929,7 @@ def purge_public(filename: str) -> None:
     if not purge_configured():
         logger.info("CDN purge skipped for %s: Cloudflare is not configured", filename)
         return
-    _queue_purge(tag, filename)
+    _queue_purge(tag, filename, ticket)
 
 
 def purge_pages() -> None:

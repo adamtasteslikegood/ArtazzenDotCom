@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- After a forced restart, the gallery retries outstanding Cloudflare purges for withdrawn images instead of leaving cached previews available until they expire.
+
 ## [0.7.0] - 2026-12-15
 
 ### Added

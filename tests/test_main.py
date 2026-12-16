@@ -4416,7 +4416,9 @@ def _configure_purge(monkeypatch, calls, *, status_code=200, error=None):
         calls.append((url, kwargs))
         if error:
             raise error
-        return httpx.Response(status_code, request=httpx.Request("POST", url))
+        return httpx.Response(
+            status_code, json={"success": True}, request=httpx.Request("POST", url)
+        )
 
     monkeypatch.setattr(media.httpx, "post", fake_post)
     return timers
@@ -5110,6 +5112,7 @@ def test_versioned_image_deleted_during_send_is_purged_after_body(
     assert response.headers["cache-control"] == IMMUTABLE
     assert response.headers["cache-tag"] == tag
     assert len(timers) == 3
+    assert tag in _outstanding(root)
     timers[2].function()
     assert calls[2][1]["json"] == {"tags": [tag]}
     assert authed_client.get(url).status_code == 404
@@ -5150,6 +5153,7 @@ def test_purge_skipped_when_cloudflare_unconfigured(
     assert authed_client.post("/admin/unapprove/a.jpg").status_code == 200
     media.flush_purges()
     assert calls == []
+    assert not (image_root / ".curation" / "pending-purges.json").exists()
 
 
 # Public pages: edge cache headers and purge
@@ -5362,6 +5366,196 @@ def test_intake_purges_pages_when_ai_fills_a_public_work(
 
     gallery_app.watcher._process_file("a.jpg")
     assert bool(purges) is purged
+
+
+def _outstanding(root):
+    path = root / ".curation" / "pending-purges.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def test_forced_exit_replays_shared_image_purges_at_startup(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    root = _make_curation_root(tmp_path, monkeypatch)
+    for name in ("shared.jpg", "shared.png"):
+        _add_real_image(root, name, size=(32, 32))
+    # Stop before the batch timer, skipping lifespan shutdown and atexit.
+    code = """
+import os
+from fastapi.testclient import TestClient
+from app import config, factory, media
+config.CLOUDFLARE_API_TOKEN = config.CLOUDFLARE_ZONE_ID = "stub"
+media.PURGE_SETTLE = 600
+media.httpx.post = lambda *args, **kwargs: os._exit(2)
+app = factory.create_app()
+with TestClient(app) as client:
+    client.portal.call(app.state.intake.idle)
+    client.auth = ("admin", os.environ["ADMIN_PASSWORD"])
+    assert client.post("/admin/unapprove/shared.jpg").is_success
+    os._exit(0)
+"""
+    subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).parent.parent,
+        env={
+            **os.environ,
+            "IMAGES_DIR": str(root),
+            "ADMIN_USERNAME": "admin",
+            "ADMIN_PASSWORD": "testpass",
+            "MY_OPENAI_API_KEY": "",
+        },
+        check=True,
+        timeout=30,
+    )
+    tags = {media.cache_tag(name) for name in ("shared.jpg", "shared.png")}
+    assert set(_outstanding(root)) == tags
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    restarted = gallery_app.create_app()
+    with TestClient(restarted) as client:
+        client.portal.call(restarted.state.intake.idle)
+        assert calls == []
+        timers[0].function()
+        assert set(_outstanding(root)) == tags  # repeat still due
+        timers[1].function()
+        assert not _outstanding(root)
+    assert [set(kwargs["json"]["tags"]) for _, kwargs in calls] == [
+        tags | {media.PAGES_TAG}
+    ] * 2
+
+
+@pytest.mark.parametrize("action", ["delete", "unapprove", "upload", "import-path"])
+def test_withdrawal_requires_durable_intent_before_commit(
+    authed_client, tmp_path, monkeypatch, action
+):
+    authed_client.portal.call(app.state.intake.idle)
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(root, "a.jpg", size=(32, 32))
+    _configure_purge(monkeypatch, [])
+    original = gallery_app.sidecars._atomic_write_json
+
+    def full_disk(path, data, **kwargs):
+        if path.name == "pending-purges.json":
+            assert media._is_approved("a.jpg")
+            raise OSError("disk full")
+        original(path, data, **kwargs)
+
+    monkeypatch.setattr(gallery_app.sidecars, "_atomic_write_json", full_disk)
+    pending = b'{"status":"pending"}'
+    if action == "upload":
+        response = authed_client.post(
+            "/admin/upload", files={"files": ("a.json", pending)}
+        )
+    elif action == "import-path":
+        imports = tmp_path / "imports"
+        imports.mkdir()
+        monkeypatch.setattr(config, "IMPORT_ROOT", imports)
+        (imports / "a.json").write_bytes(pending)
+        response = authed_client.post("/admin/import-path", data={"path": "a.json"})
+    else:
+        response = authed_client.post(f"/admin/{action}/a.jpg")
+    if action in {"upload", "import-path"}:
+        assert response.json()["skipped"] == ["a.json"]
+    else:
+        assert response.status_code == 503
+    assert media._is_approved("a.jpg")
+
+
+@pytest.mark.parametrize("answer", [{"success": False}, {}, None])
+def test_unconfirmed_purge_survives_until_success(
+    authed_client, tmp_path, monkeypatch, answer
+):
+    import httpx
+
+    authed_client.portal.call(app.state.intake.idle)
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(root, "a.jpg", size=(32, 32))
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    post = media.httpx.post
+
+    def unconfirmed(url, **kwargs):
+        return httpx.Response(200, json=answer, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(media.httpx, "post", unconfirmed)
+    assert authed_client.post("/admin/delete/a.jpg").is_success
+    timers[0].function()
+    timers[1].function()
+    tag = media.cache_tag("a.jpg")
+    assert tag in _outstanding(root)
+    monkeypatch.setattr(media.httpx, "post", post)
+    timers[2].function()
+    assert calls[0][1]["json"] == {"tags": [tag]}
+    assert not _outstanding(root)
+
+
+def test_failed_shutdown_purge_survives_disabled_cdn_until_recovery(
+    authed_client, tmp_path, monkeypatch
+):
+    authed_client.portal.call(app.state.intake.idle)
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(root, "a.jpg", size=(32, 32))
+    failed = []
+    _configure_purge(monkeypatch, failed, status_code=503)
+    assert authed_client.post("/admin/delete/a.jpg").is_success
+    media.flush_purges(drain=True)
+    assert len(failed) == 1
+    ticket = _outstanding(root)
+    assert set(ticket) == {media.cache_tag("a.jpg")}
+
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    with monkeypatch.context() as patch:
+        patch.setattr(config, "CLOUDFLARE_API_TOKEN", "")
+        media.recover_purges()
+        assert not timers
+        assert _outstanding(root) == ticket
+
+    media.recover_purges()
+    media.flush_purges(drain=True)
+    assert calls[0][1]["json"] == {"tags": list(ticket)}
+    assert not _outstanding(root)
+
+
+def test_damaged_purge_journal_is_not_overwritten(tmp_path, monkeypatch, caplog):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _configure_purge(monkeypatch, [])
+    path = root / ".curation" / "pending-purges.json"
+    path.parent.mkdir()
+    path.write_text('{"bogus": "tag"}')
+    media.recover_purges()
+    assert "Cannot recover image purges" in caplog.text
+    with pytest.raises(media.PurgeUnavailable), media.withdrawing(["a.jpg"]):
+        pytest.fail("Withdrawal must not proceed without a durable record")
+    assert path.read_text() == '{"bogus": "tag"}'
+
+
+def test_old_purge_ack_does_not_clear_new_withdrawal(
+    authed_client, tmp_path, monkeypatch
+):
+    authed_client.portal.call(app.state.intake.idle)
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_real_image(root, "a.jpg", size=(32, 32))
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    assert authed_client.post("/admin/unapprove/a.jpg").is_success
+    authed_client.portal.call(app.state.intake.idle)
+    timers[0].function()
+    previous = _outstanding(root)
+    post = media.httpx.post
+
+    def overlapping_post(url, **kwargs):
+        assert authed_client.post("/admin/delete/a.jpg").is_success
+        return post(url, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(media.httpx, "post", overlapping_post)
+        timers[1].function()
+    assert _outstanding(root) != previous
+    assert media.cache_tag("a.jpg") in _outstanding(root)
+    media.flush_purges(drain=True)
+    assert not _outstanding(root)
 
 
 def test_purges_share_one_request_and_keep_their_distance(monkeypatch):
@@ -6413,10 +6607,6 @@ def test_regeneration_merge_rejects_missing_initial_image(monkeypatch, tmp_path)
 
 def test_delete_waits_for_a_watcher_write_in_progress(monkeypatch, tmp_path):
     """A delete cannot land between the watcher's image check and its write."""
-    from fastapi import BackgroundTasks
-
-    from app import routes_admin
-
     image_root = _make_curation_root(tmp_path, monkeypatch)
     image_path = image_root / "gone.jpg"
     image_path.write_bytes(b"soon deleted")
@@ -6454,9 +6644,7 @@ def test_delete_waits_for_a_watcher_write_in_progress(monkeypatch, tmp_path):
 
     async def delete_without_blocking_the_loop():
         task = asyncio.create_task(
-            routes_admin.soft_delete_image(
-                "gone.jpg", BackgroundTasks(), _regen_request({}), _=None
-            )
+            routes_admin.soft_delete_image("gone.jpg", _regen_request({}), _=None)
         )
         await asyncio.sleep(0.05)
         assert not task.done()
