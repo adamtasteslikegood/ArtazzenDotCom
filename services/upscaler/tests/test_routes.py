@@ -14,6 +14,14 @@ def test_health_needs_no_auth(client):
     assert client.get("/health").json() == {"ok": True}
 
 
+@pytest.mark.parametrize(
+    "path", ["/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"]
+)
+def test_api_schema_and_docs_are_not_served(client, path):
+    client.headers.pop("Authorization")
+    assert client.get(path).status_code == 404
+
+
 def test_pages_need_auth(client):
     client.headers.pop("Authorization")
     assert client.get("/library").status_code == 401

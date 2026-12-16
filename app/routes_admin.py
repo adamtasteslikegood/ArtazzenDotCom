@@ -99,7 +99,7 @@ def admin_home(
     _: None = Depends(_verify_admin),
 ) -> HTMLResponse:
     """Render the admin review dashboard."""
-    gallery_images = media.list_artworks(status_filter="approved")
+    gallery_images = media.admin_gallery()
     return config.templates.TemplateResponse(
         request,
         "reviewAddedFiles.html",
@@ -118,7 +118,7 @@ def review_added_files(
     _: None = Depends(_verify_admin),
 ) -> HTMLResponse:
     """Render the admin review dashboard. Alias for /admin."""
-    gallery_images = media.list_artworks(status_filter="approved")
+    gallery_images = media.admin_gallery()
     return config.templates.TemplateResponse(
         request,
         "reviewAddedFiles.html",
@@ -136,7 +136,7 @@ def api_new_files(
     _: None = Depends(_verify_admin),
 ) -> JSONResponse:
     """Return pending and gallery files as JSON."""
-    gallery = media.list_artworks(status_filter="approved")
+    gallery = media.admin_gallery()
     return JSONResponse({"pending": pending, "gallery": gallery})
 
 
@@ -144,6 +144,7 @@ def api_new_files(
 async def reconcile_images(request: Request, _: None = Depends(_verify_admin)):
     """Schedule discovery for out-of-band volume changes."""
     await watcher.reconcile(request)
+    media.purge_pages()  # the out-of-band change may already show on public pages
     return {"status": "scheduled"}
 
 

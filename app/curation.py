@@ -127,6 +127,7 @@ def _load_registry(filename: str, empty: dict[str, Any], key: str) -> dict[str, 
 def _save_registry(filename: str, data: dict[str, Any]) -> None:
     _curation_dir().mkdir(parents=True, exist_ok=True)
     sidecars._atomic_write_json(_registry_path(filename), data)
+    media.purge_pages()
 
 
 def load_collections() -> dict[str, Any]:
@@ -280,8 +281,7 @@ def _collection_cover_meta(entry: dict[str, Any]) -> dict[str, Any] | None:
 
 def collection_cover_url(entry: dict[str, Any]) -> str:
     """Resolve a collection's cover image URL ('' when it has no artwork)."""
-    meta = _collection_cover_meta(entry)
-    return meta["thumb_url"] if meta else ""
+    return collection_cover(entry)["cover_url"]
 
 
 def collection_cover(entry: dict[str, Any]) -> dict[str, str]:
@@ -293,11 +293,7 @@ def collection_cover(entry: dict[str, Any]) -> dict[str, str]:
     meta = _collection_cover_meta(entry)
     if not meta:
         return {"cover_url": "", "cover_srcset": ""}
-    srcset = (
-        f"{meta['thumb_url']} {config.THUMB_WIDTH}w, "
-        f"{meta['display_url']} {config.DISPLAY_WIDTH}w"
-    )
-    return {"cover_url": meta["thumb_url"], "cover_srcset": srcset}
+    return media.cover_urls(meta["name"])
 
 
 def collection_view(slug: str) -> dict[str, Any] | None:

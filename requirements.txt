@@ -9,7 +9,7 @@ click==8.5.1
 coverage==7.18.0
 dnspython==2.9.2
 email-validator==2.4.0
-fastapi==0.165.1
+fastapi==0.167.0
 fastapi-cli==0.0.34
 fastapi-cloud-cli==0.28.1
 greenlet==3.5.6
@@ -17,7 +17,7 @@ h11==0.16.0
 httpcore==1.0.9
 httptools==0.9.0
 httpx==0.29.0
-idna==3.21
+idna==3.22
 iniconfig==2.3.1
 itsdangerous==2.2.0
 jinja2==3.1.6
@@ -33,7 +33,7 @@ orjson==3.13.0
 packaging==26.4
 pathspec==1.1.1
 pillow==13.0.0
-platformdirs==4.14.9
+platformdirs==4.14.10
 playwright==1.65.2
 pluggy==1.7.0
 pydantic==2.14.4
@@ -54,7 +54,7 @@ rich-toolkit==0.20.6
 rignore==0.8.1
 rpds-py==2026.9.1
 ruff==0.17.6
-sentry-sdk==2.75.0
+sentry-sdk==3.0.2
 shellingham==1.5.4
 sniffio==1.3.1
 starlette==1.10.0
@@ -62,10 +62,10 @@ stevedore==5.10.0
 typer==0.29.3
 types-pillow==10.2.0.20240822
 typing-extensions==4.16.0
-typing-inspection==0.4.4
+typing-inspection==0.4.5
 ujson==6.1.0
 urllib3==2.8.0
-uvicorn==0.54.0
+uvicorn==0.56.0
 uvloop==0.23.0
 watchfiles==1.3.0
 websockets==17.2

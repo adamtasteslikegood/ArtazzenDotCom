@@ -4,6 +4,40 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-15
+
+### Added
+
+- Manage shared preview artwork from a trusted machine with `scripts/manage-seed.sh`. Publishing defaults to a dry run and rejects stale downloads.
+- Cloudflare can now cache public pages and the sitemap. The app sends them with `s-maxage` of 7 days (5 minutes when Cloudflare purge is not configured) and one shared cache tag, and purges that tag at startup and after every change to the catalog. Browsers still ask for a fresh page on every visit. Pages are cached only after a Cache Rule on the zone makes the public paths eligible; see "Cloudflare cache purge" in `CLAUDE.md`. Until then this affects only artwork pages whose address ends in an image extension, which Cloudflare already cached by default and never purged.
+
+### Changed
+
+- Every response under `/admin` is sent with `Cache-Control: no-store`.
+- Cloudflare purges are batched. The purge of an unapproved or deleted image is sent in one request with the page purge, about a second after the change, or up to 15 seconds after it when another purge was just sent. It used to be sent on its own right after the change. A second purge about 15 seconds later catches late responses, but not ones reaching the edge after that repeat. The gallery now marks pages and sitemaps rendered across a catalog change as `no-store`. It does the same for images withdrawn during a request. If headers already went out, it queues another purge for the affected tag after the response finishes. Shutdown sends purges that are still waiting.
+- Public artwork URLs now default to derivatives only, including zoom, social previews and sitemap images. If the 1600 px WebP is missing or stale, the sitemap keeps the artwork page but omits the image instead of linking to the original. Before production rollout, verify backfill and purge previously cached originals as described in `Readme.md`.
+- Railway settings moved from `railway.json` (Config as Code, deprecated) to
+  Infrastructure as Code in `.railway/railway.ts`. The seeding start command
+  for pull-request previews now belongs to `pr-preview-base-env`, the base
+  environment that previews copy, and falls back to the `Procfile` line on
+  branches without `scripts/seed_images.py`. `staging-dev` and production
+  still start from the `Procfile`.
+  Railway does not read `.railway/` on deploy: the file takes effect only when
+  `railway config apply` is run (`.railway/README.md`).
+
+### Fixed
+
+- The approved gallery in `/admin/api/new-files` keeps a public preview URL for mobile clients and authenticated thumbnail and display URLs for curators. Collection covers offer only fresh images in their responsive image lists.
+- The preview seed validator rejects conflicting series memberships for images that share a JSON sidecar.
+- Request bursts no longer make Railway drop log lines. Railway keeps at most 500 log lines a second from a replica, and the app wrote one access line for every request, so a scanner requesting about a thousand paths within a few seconds pushed the app past the limit (10 times in production in the week to 2026-12-16). The deployed app now starts with `--no-access-log`, and the three lines written on every gallery read (`Request received for root path`, `Scanning for artwork in`, `Found N artwork files`) are logged at DEBUG. Requests are still listed, with status, duration and user agent, in the service's HTTP logs on Railway. `uvicorn main:app` run by hand still prints access lines.
+- `scripts/seed_images.py start`, the start command of pull-request previews, logs records below WARNING to stdout and warnings and errors to stderr, as the app has done since 0.6.1. Railway marks every stderr line as an error, so the seeder's routine lines (`Seeded /data/images: …`, `Starting: uvicorn …`) no longer show up as errors in a preview's deploy log. `pull` follows the same rule. `push` and `link` still send every record to stderr, because their stdout is the link alone.
+- `scripts/seed_images.py start` runs the web command even when the reader of its stdout or stderr has closed. The records are lost, but a flush that failed used to stop the script before the app started.
+
+### Security
+
+- The gallery no longer serves FastAPI's generated API schema and docs pages. `/openapi.json`, `/docs` and `/redoc` now answer 404. The schema was public and listed every route, including those under `/admin`; the admin routes themselves were always behind the password.
+- The upscaler service no longer serves its API schema either. Its `/openapi.json` was public and listed its import and job routes, which were always behind the password; its docs pages were already off.
+
 ## [0.6.1] - 2026-12-13
 
 ### Changed

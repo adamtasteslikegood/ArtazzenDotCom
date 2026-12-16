@@ -106,11 +106,11 @@ Module layering (no cycles): `config -> sidecars -> media -> ai_metadata -> cura
 
 ### When artwork is processed
 
-Catalog text comes only from the sidecar, a curator, or configured AI. Missing or empty catalog fields are never inferred from embedded EXIF/IPTC/XMP. Originals are not modified; rendering a WebP still decodes pixels and handles orientation, size, transparency and compatible RGB color profiles. Each derivative set has a build record in `.derived/`. Existing WebPs without a record fall back to the original until their one-time rebuild.
+Catalog text comes only from the sidecar, a curator, or configured AI. Missing or empty catalog fields are never inferred from embedded EXIF/IPTC/XMP. Originals are not modified; rendering a WebP still decodes pixels and handles orientation, size, transparency and compatible RGB color profiles. Each derivative set has a build record in `.derived/`. Public pages use a placeholder until a fresh derivative exists. Missing social or sitemap images are omitted, never replaced with the original.
 
 Treat `IMAGES_DIR` as trusted application storage: grant write access only to the app and trusted administrators. A process that can rewrite artwork, directory entries or approval JSON on that volume already controls what the gallery can publish. Stage outside the volume before importing from untrusted sources.
 
-- **Admin writes:** committed uploads/imports, replacements and edits notify intake about the affected filenames. The response need not wait for WebP encoding or automatic AI. Before a derivative is ready the site serves the original. Admin reads and gallery requests never start intake. The review list is a snapshot and may still be filling during startup; use Refresh to see later results, not to start new work. Public delivery always checks the current approval status.
+- **Admin writes:** committed uploads/imports, replacements and edits notify intake about the affected filenames. The response need not wait for WebP encoding or automatic AI. Authenticated admin previews can still use the original. Admin reads and gallery requests never start intake. The review list is a snapshot and may still be filling during startup; use Refresh to see later results, not to start new work. Public delivery always checks the current approval status.
 - **Direct volume changes:** there is **no filesystem listener or periodic scan**. After copying, replacing, editing or removing files out of band, use the review dashboard’s discovery action or authenticated `POST /admin/reconcile`, then refresh the list. Finish the entire copy first (prefer staging plus atomic rename). Reconciliation also runs once on startup and when AI settings change. An approved sidecar can affect the public gallery immediately, before discovery; use pending status for unreviewed files. Direct edits bypass the admin’s CDN purge: use the admin to take a previously public work down.
 - **Backfill and recovery:** a discovery pass lists the volume, indexes pending entries in batches, and queues individual files for a single background consumer. Duplicate queued names collapse; a change arriving during processing schedules a follow-up. The worker exits when done. Overlapping discovery requests coalesce. Shutdown finishes current work; the next startup reconstructs pending and unfinished work from the volume. Correct a broken file or permissions and request discovery again. No DB or external queue is needed; this design targets **one app process per volume**.
 - **AI:** automatic calls still only fill missing eligible fields when enabled. Each retryable failure can schedule a delayed wake for that image alone (`AI_RETRY_DELAY_SECONDS`, `AI_MAX_RETRIES`); a timeout or incomplete reply tied to unchanged request settings does not schedule a retry. A missing key or disabled AI does not spin. Attempt timestamps/settings survive in the sidecar; as before, the retry counter is process-local and a restart can grant more attempts. Manual regeneration remains available. A hard stop after the provider accepts a request but before its result reaches disk can repeat that request after recovery; this is not exactly-once billing.
@@ -147,10 +147,38 @@ See `.env.example` for the full list. Key variables:
 | `AI_MAX_RETRIES`                   | `5`                    | Automatic AI retries per image after a failed attempt                                                               |
 | `AI_RETRY_DELAY_SECONDS`           | `60`                   | Minimum seconds between automatic AI retries                                                                        |
 | `MAX_UPLOAD_SIZE_MB`               | `50`                   | Max upload file size                                                                                                |
-| `CLOUDFLARE_API_TOKEN`             | _(none)_               | Cache Purge token; enables purge on unapprove/delete                                                                |
+| `CLOUDFLARE_API_TOKEN`             | _(none)_               | Cache Purge token; enables purge of unpublished images and of public pages                                          |
 | `CLOUDFLARE_ZONE_ID`               | _(none)_               | Cloudflare zone id, required with the token                                                                         |
 
-Images are served from `/images`, approved artwork only. Gallery grids load 480 px WebP thumbnails and the detail page a 1600 px WebP; its enlarged view uses a 2560 px WebP (built for sources wider than 1600 px) and fetches the original only when the visitor asks for full size. All are generated into `IMAGES_DIR/.derived/` and never upscaled. Image and stylesheet URLs carry a version segment and are cached for a year; unversioned URLs are cached for an hour. Pending and hidden images are visible only to the admin through `/admin/image/{name}`.
+By default, `/images` serves only fresh derivatives of approved artwork. Grids use 480 px WebP and artwork pages and sitemap entries use 1600 px WebP. Zoom opens the 2560 px WebP when available (sources wider than 1600 px), otherwise the display copy. Social cards and artwork JSON-LD use a 1200 px JPEG with transparency composited over Parchment. Animated GIFs and WebPs use still previews from the first frame. The files in `IMAGES_DIR/.derived/` are never upscaled. Small copies can retain the source dimensions. Versioned assets cache for a year; unversioned ones cache for an hour. Use authenticated `/admin/image/{name}` for originals.
+
+**Cutover:** Only literal `PUBLIC_ORIGINALS=true` temporarily keeps direct approved original URLs working for backfill. Leave it unset for private delivery. Before promoting to production, finish intake, verify all expected previews and sitemap images, and review animated stills. Block edge refills, drain in-flight requests and purge all previously public originals (including historical URLs). Require confirmation of coverage or an approved zone-wide purge. Verify bare and versioned original URLs return 404 with `Cache-Control: no-store` at origin and through Cloudflare after lifting the block. If verification fails, restore the block and keep originals private. Deploying the app alone does not revoke cached copies.
+
+## Managing PR preview artwork
+
+Run `scripts/manage-seed.sh` from a trusted checkout, **not a Railway service**. It targets the existing `seed/images.tar` in the `staging-dev` bucket regardless of your linked environment. It never copies a service volume or changes Railway variables. Remote commands use your logged-in Railway CLI to retrieve staging bucket credentials in memory. No AWS exports or keys in the repo are needed.
+
+On each Mac, use Python 3.11+ and the Railway CLI with `railway api` support. The wrapper prefers the repo's `.venv`; set `PYTHON` to override.
+
+```bash
+python3 -m venv .venv  # only if you don't already have one
+.venv/bin/python -m pip install pillow jsonschema 'boto3>=1.36'
+railway login          # if not already signed in
+./scripts/manage-seed.sh download  # first time: populates ignored test_data/images/
+./scripts/manage-seed.sh status
+```
+
+Edit the folder, not the bucket. Save sidecars and registries as UTF-8 without a BOM. Each image needs a same-stem JSON sidecar. If `study.jpg` and `study.PNG` share `study.json`, keep the sidecar until you remove the last image with that stem. Include both images in the same series: one shared sidecar cannot mirror different memberships. Update any collection covers and series references in `.curation/`. Include only approved, preview-safe works: anyone with the signed link can read the originals and metadata. Validation checks the schemas and rejects unexpected files, missing pairs, non-approved works, and EXIF GPS data. Review the content yourself too.
+
+```bash
+./scripts/manage-seed.sh validate       # offline
+./scripts/manage-seed.sh publish        # dry run: review the file list
+./scripts/manage-seed.sh publish --yes  # replace the shared archive
+```
+
+Download refuses to overwrite local work. Keep the adjacent `test_data/.images.etag` revision file. If another computer has published since your last download, run `./scripts/manage-seed.sh download --dir test_data/fresh`, reapply your edits there, and pass `--dir test_data/fresh` to validate, status and publish. Paths are relative to the repo root.
+
+Publishing keeps existing unexpired links working. To renew the 90-day link **without uploading**, run `./scripts/manage-seed.sh renew | pbcopy` on macOS. Paste it into the unsealed `SEED_ARCHIVE_URL` on the `pr-preview-base-env` gallery service. Never log or commit the link. New previews use the updated archive; existing volumes keep files already present, including removed works. Remove those separately if needed.
 
 ## Testing
 

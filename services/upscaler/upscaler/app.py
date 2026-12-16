@@ -64,7 +64,11 @@ def create_app(
         yield
 
     app = FastAPI(
-        title="Artazzen Upscaler", docs_url=None, redoc_url=None, lifespan=lifespan
+        title="Artazzen Upscaler",
+        openapi_url=None,
+        docs_url=None,
+        redoc_url=None,
+        lifespan=lifespan,
     )
     app.state.settings = settings
     app.state.storage = storage

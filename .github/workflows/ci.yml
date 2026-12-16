@@ -93,7 +93,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: npx --yes prettier --check "**/*.{md,yml,yaml,json}"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm ci --prefix .railway --ignore-scripts
+      - run: node --test .railway/railway.test.mjs
+      - run: npx --yes prettier --check "**/*.{md,yml,yaml,json,ts,mjs}"
 
   security:
     name: Security scan

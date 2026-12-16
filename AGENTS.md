@@ -323,62 +323,42 @@ Railway supports multiple environments tied to branches. Each environment has it
 - **Volume**: persistent storage mounted at `/data/images` (`IMAGES_DIR=/data/images`)
 - **Variables**: `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `MY_OPENAI_API_KEY`, and other production secrets set in Railway dashboard
 
-### PR Deploy Previews (planned)
+### PR Deploy Previews
 
-Railway can spin up isolated environments for each pull request, giving reviewers a live preview before merging.
-
-**What PR previews provide:**
-
-- Temporary environment created automatically when a PR is opened
-- Own service instance with the PR's code deployed
-- Isolated variables (can inherit from production or use test values)
-- Unique preview URL for each PR
-- Auto-teardown when the PR is merged or closed
-
-**Setup steps (after initial PRs are merged):**
-
-1. Enable "PR Deploy Previews" in the Railway service settings
-2. Connect the GitHub repo if not already linked
-3. Configure environment variables for preview environments (use test API keys, separate admin credentials)
-4. Decide on volume strategy — previews can share a read-only volume snapshot or use ephemeral storage
-5. Set a base environment to inherit variables from
-
-**Considerations for this project:**
-
-- Preview environments will need their own `ADMIN_PASSWORD` (set a shared test password in Railway's PR environment config)
-- `IMAGES_DIR` is inherited from the base environment (`/data/images`). Each preview gets its own volume, which starts empty: the repository holds no artwork. See [Seeding preview images](#seeding-preview-images)
-- `IMPORT_ROOT` limits admin filesystem imports to one approved staging directory; keep the default ephemeral `imports/` directory or set an explicit preview path
-- `MY_OPENAI_API_KEY` — use a separate key with lower rate limits for previews, or leave unset to disable AI features in previews
-- Preview URLs are temporary — don't use them for anything persistent
+Configure `pr-preview-base-env` as the PR base **after** removing credentials that PR code must not inherit. Each new preview gets its own service, URL and empty image volume at `/data/images`. Do not copy production secrets or artwork. Follow the [preview setup and verification runbook](.railway/README.md) before merging the IaC migration.
 
 ### Environment Variable Matrix
 
-| Variable                      | Production                                                   | PR Preview                   |
-| ----------------------------- | ------------------------------------------------------------ | ---------------------------- |
-| `IMAGES_DIR`                  | `/data/images` (volume)                                      | `/data/images` (own volume)  |
-| `IMPORT_ROOT`                 | `/data/images/imports` or another approved staging directory | unset (uses `imports/`)      |
-| `ADMIN_USERNAME`              | `admin`                                                      | `admin`                      |
-| `ADMIN_PASSWORD`              | production secret                                            | shared test password         |
-| `MY_OPENAI_API_KEY`           | production key                                               | test key or unset            |
-| `OPENAI_IMAGE_METADATA_MODEL` | `gpt-6-luna`                                                 | `gpt-6-luna`                 |
-| `MAX_UPLOAD_SIZE_MB`          | `50`                                                         | `50`                         |
-| `CLOUDFLARE_API_TOKEN`        | Cache Purge token                                            | unset (no purge)             |
-| `CLOUDFLARE_ZONE_ID`          | artazzen.com zone id                                         | unset                        |
-| `FIRE_OPAL_PAYLINK_URL`       | GoDaddy/PayPal pay link                                      | unset or same link           |
-| `SUPPORT_LINKS`               | sponsorship links                                            | unset or same links          |
-| `JOIN_FEATURE_IMAGE`          | file name of an approved image                               | unset (first artwork)        |
-| `SEED_ARCHIVE_URL`            | unset                                                        | inherited from `staging-dev` |
-| `SEED_S3_*`                   | unset                                                        | unset (never on Railway)     |
-| `PORT`                        | set by Railway                                               | set by Railway               |
+| Variable                      | Production                                                   | PR Preview                  |
+| ----------------------------- | ------------------------------------------------------------ | --------------------------- |
+| `IMAGES_DIR`                  | `/data/images` (volume)                                      | `/data/images` (own volume) |
+| `IMPORT_ROOT`                 | `/data/images/imports` or another approved staging directory | unset (uses `imports/`)     |
+| `ADMIN_USERNAME`              | `admin`                                                      | `admin`                     |
+| `ADMIN_PASSWORD`              | production secret                                            | shared test password        |
+| `MY_OPENAI_API_KEY`           | production key                                               | preview-only key or unset   |
+| `OPENAI_IMAGE_METADATA_MODEL` | `gpt-6-luna`                                                 | `gpt-6-luna`                |
+| `MAX_UPLOAD_SIZE_MB`          | `50`                                                         | `50`                        |
+| `CLOUDFLARE_API_TOKEN`        | Cache Purge token                                            | unset (no purge)            |
+| `CLOUDFLARE_ZONE_ID`          | artazzen.com zone id                                         | unset                       |
+| `FIRE_OPAL_PAYLINK_URL`       | GoDaddy/PayPal pay link                                      | unset or same link          |
+| `SUPPORT_LINKS`               | sponsorship links                                            | unset or same links         |
+| `JOIN_FEATURE_IMAGE`          | file name of an approved image                               | unset (first artwork)       |
+| `SEED_ARCHIVE_URL`            | unset                                                        | from `pr-preview-base-env`  |
+| `SEED_S3_*`                   | unset                                                        | unset (never on Railway)    |
+| `PORT`                        | set by Railway                                               | set by Railway              |
 
 ### Seeding preview images
 
-A new preview's image volume is empty. Two ways to fill it:
+The [operator runbook](.railway/README.md) lists the credentials, commands and verification steps. The `staging-dev` **bucket** stores the archive; the `pr-preview-base-env` **gallery service** holds only its read-only link. Neither service's image volume supplies the files.
 
-**Automatically, from a seed archive.** `railway.json` gives pull-request
-environments (and only those) the start command
-`python scripts/seed_images.py start`. It downloads one archive, unpacks it
-into `IMAGES_DIR` and then runs the `Procfile`'s web command. It runs in the
+**Automatically, from a seed archive.** Pull-request environments are copies
+of `pr-preview-base-env`, a base environment kept only for that, and
+`.railway/railway.ts` gives it the start command
+`python scripts/seed_images.py start` (a branch without the script falls back
+to the `Procfile` line). In a pull-request environment it downloads one
+archive, unpacks it into `IMAGES_DIR` and then runs the `Procfile`'s web
+command. In the base itself it copies nothing and only runs the web command.
+`staging-dev` and production start from the `Procfile`. It runs in the
 start command because Railway does not mount volumes during a pre-deploy
 command. Files already on the volume are never overwritten, so edits made in a
 preview survive its next deploy. The one exception: while the volume still has
@@ -393,43 +373,31 @@ The archive lives in the `staging-dev` environment's storage bucket. A bucket
 has no file path or mount: it is reached over HTTPS, with credentials. Previews
 do not get those credentials. They get a presigned link:
 
-| Variable           | Set on                | Value                                |
-| ------------------ | --------------------- | ------------------------------------ |
-| `SEED_ARCHIVE_URL` | `staging-dev` service | the link printed by `push` or `link` |
+| Variable           | Set on                        | Value                           |
+| ------------------ | ----------------------------- | ------------------------------- |
+| `SEED_ARCHIVE_URL` | `pr-preview-base-env` service | the link from `push` or `renew` |
 
 - The link can read that one archive and nothing else. It cannot write, delete
   or list, so code running in a preview cannot change the seed. Anyone who has
   the link can download the archive until it expires.
 - **The link expires after at most 90 days** (Railway's limit). After that a
   preview logs `the seed link answered HTTP 403` and starts empty. Run
-  `python scripts/seed_images.py link` and update the variable.
+  `./scripts/manage-seed.sh renew | pbcopy` on macOS and update the variable.
 - Do not seal it. Sealed variables are not copied into PR environments.
-- Never set the bucket's keys (`SEED_S3_*`, below) on a Railway environment.
+- Never set the bucket's keys (`SEED_S3_*`) on a Railway environment.
   Railway has no read-only bucket keys, so those keys can overwrite the seed.
   The seeder warns when it finds them in an environment.
 - The seeder refuses to run when `RAILWAY_ENVIRONMENT_NAME` starts with `prod`
   or the environment is the production one. `start` also copies nothing unless
   the name ends in `-pr-<number>`, which is how Railway names pull-request
   environments, so it is safe as the start command of any environment.
-- **`railway.json` stops being read on 2027-01-01** (Railway has deprecated
-  Config as Code; its docs give that date as the hard cutoff for services that
-  already use the file). Its replacement, `.railway/railway.ts`, is applied to
-  one environment at a time and has no pull-request override. See `TODOS.md`
-  for the two ways to keep automatic seeding after that date.
+- **Railway reads `.railway/railway.ts` only when it is applied by hand**
+  (`railway config plan`, then `railway config apply`, one environment at a
+  time). A merge does not apply it. Infrastructure as Code has no
+  pull-request override, which is why the start command lives on
+  `pr-preview-base-env`. Steps are in `.railway/README.md`.
 
-Upload or refresh the archive from a machine that has the local seed set
-(`test_data/images`, never committed). This is the only place the bucket's
-keys are used. Export them in that shell, from the Credentials tab of the
-`staging-dev` bucket: `SEED_S3_ENDPOINT`, `SEED_S3_BUCKET` (the S3 name, not
-the display name), `SEED_S3_ACCESS_KEY_ID` and `SEED_S3_SECRET_ACCESS_KEY`.
-`push` and `link` need `boto3`, which the app does not install.
-
-```bash
-pip install boto3
-python scripts/seed_images.py push test_data/images --dry-run
-python scripts/seed_images.py push test_data/images   # prints the link
-python scripts/seed_images.py link                    # a new link, no upload
-```
+On a trusted workstation, follow [Managing PR preview artwork](Readme.md#managing-pr-preview-artwork): run `./scripts/manage-seed.sh download` before editing, review with `./scripts/manage-seed.sh publish`, then use `./scripts/manage-seed.sh publish --yes` to replace only the revision you downloaded. Reserve `seed_images.py push` for initial creation only: it overwrites without validation or a revision check. Never use private originals or secrets in a seed folder.
 
 **By hand, over `railway ssh`.** `scripts/seed-env-images.sh <environment>`
 sends a local folder to the environment's volume and overwrites same-named
@@ -552,7 +520,7 @@ Static/                  # Mounted at /static (preserve capital S)
 artazzen-design-system/  # Design system spec and tokens
 scripts/                 # ahead-behind.sh, generate_agents_md.py, migrate_v2.py, migrate_v3.py,
                          # seed_images.py + seed-env-images.sh (fill a PR environment's volume)
-railway.json             # PR environments only: start through scripts/seed_images.py
+.railway/                # Railway IaC (railway.ts): applied by hand, never read on deploy
 docs/agent-handbook.md   # Agent Handbook source (imported by CLAUDE.md via @)
 .claude/                 # Claude Code hooks + settings
 tests/test_main.py       # Pytest suite
@@ -569,8 +537,9 @@ Layering (no cycles): `config → sidecars → media → ai_metadata → curatio
 - **Image sidecars**: Every image in `Static/images/` has a co-located `.json` file conforming to `ImageSidecar.schema.json`. Required fields: `title`, `description`, `ai_generated`, `ai_details`, `status`, `detected_at`. These are the source of truth for artwork metadata.
 - **Collections (v3)**: Album-like groups. A sidecar's `collections` array of slugs is the authoritative membership record; collection metadata (title, description, `parent` for nesting, `cover`, `order`) lives in `IMAGES_DIR/.curation/collections.json`. The v2 `collection` string is deprecated but kept; `scripts/migrate_v3.py` (and app startup) migrate it.
 - **Series (v3)**: Ordered groups of related edits (usually stylized variants of one source photo) owned by exactly one collection and rendered inside that collection's page (`#series-{id}` anchors). The registry `IMAGES_DIR/.curation/series.json` is authoritative for membership and order; sidecar `series` arrays are mirrors that validation re-syncs (registry wins). On a collection page, an image that is both a direct member and in one of that collection's series renders only in the series strip.
-- **SEO metadata**: Every public page gets consistent metadata via `seo.build_context()`: page title, description (truncated to 160 chars), canonical URL (query-string-free, rooted at `SITE_URL`), Open Graph and Twitter Card tags, and optional JSON-LD (`VisualArtwork` for artwork pages, `BreadcrumbList` for artwork and collection pages). `/robots.txt` disallows `/admin` and advertises the sitemap. `/sitemap.xml` is generated at request time using `xml.etree.ElementTree` and includes approved artworks (each with an `<image:image>` entry for its 1600 px WebP derivative, or the original until that is built), non-empty collections (or collections with children), and `<lastmod>` timestamps from filesystem mtimes (UTC ISO-8601). Approval changes are reflected immediately without a rebuild.
-- **Image delivery**: `app/media.py` owns every image URL. `/images` serves **approved** originals and their WebP derivatives only (anything else is 404, `no-store`); pending and hidden images are reachable only through the authenticated `/admin/image/{name}`. URLs carry a version segment (`/images/v<token>/<name>`, token from inode, mtime, ctime and size) and are sent `immutable` for a year; an unversioned URL of an approved image gets one hour, and a stale token answers 308 to the current URL. Derivatives (480 px for grids, 1600 px for the detail page, 2560 px for its enlarged view when the source is wider than 1600 px; never upscaled) live in `IMAGES_DIR/.derived/`, are built by intake after uploads/imports and during explicit backfill, and templates fall back to the original until one exists. Unapprove and delete purge the image's Cloudflare `Cache-Tag`. Build URLs with `media.add_urls()` / `media.list_artworks()` (public) or `media.admin_url()` (admin), never by hand.
+- **SEO metadata**: Every public page gets consistent metadata via `seo.build_context()`: page title, description (truncated to 160 chars), canonical URL (query-string-free, rooted at `SITE_URL`), Open Graph and Twitter Card tags, and optional JSON-LD (`VisualArtwork` for artwork pages, `BreadcrumbList` for artwork and collection pages). `/robots.txt` disallows `/admin` and advertises the sitemap. `/sitemap.xml` is generated at request time using `xml.etree.ElementTree` and includes approved artworks (with an `<image:image>` entry only when the 1600 px WebP is fresh), non-empty collections (or collections with children), and `<lastmod>` timestamps from filesystem mtimes (UTC ISO-8601). Approval changes are reflected immediately without a rebuild.
+- **Image delivery**: `app/media.py` owns every image URL. `/images` serves only fresh derivatives of **approved** works by default (anything else is 404, `no-store`). Only literal `PUBLIC_ORIGINALS=true` enables temporary direct access to approved originals during backfill. Use authenticated `/admin/image/{name}` for all original previews. URLs carry a version segment (`/images/v<token>/.derived/<name>`, token from inode, mtime, ctime and size) and are sent `immutable` for a year; an unversioned URL of an approved image gets one hour, and a stale token answers 308 to the current URL. Derivatives (480/1600/2560 px WebP for grids/detail/zoom, 1200 px JPEG for social cards; never upscaled, first frame for animations) live in `IMAGES_DIR/.derived/`, are built by intake after uploads/imports and during explicit backfill, and public pages use a placeholder while missing SEO images are omitted. Unapprove and delete purge the image's Cloudflare `Cache-Tag`. Build URLs with `media.add_urls()` / `media.list_artworks()` (public) or `media.admin_url()` (admin), never by hand.
+- **Page caching**: Public pages and `/sitemap.xml` are the same for every visitor. `media.page_headers()` sends them with `Cache-Control: public, max-age=0, s-maxage=604800` (`s-maxage=300` when purge is not configured) and one shared `Cache-Tag: pages`, so browsers always ask and the Cloudflare edge answers. `media.purge_pages()` drops every page from the edge: at startup, after every committed admin change (`Intake.changed`), after a registry write, after intake builds previews or AI fills an approved work, and on `POST /admin/reconcile`. It never blocks. Everything under `/admin` is `no-store`. Render a new public page with `routes_public._page()`, and call `media.purge_pages()` from new code that changes what public pages show.
 - **Intake**: One background consumer processes affected artwork after committed admin mutations. Startup, changed AI settings and authenticated `POST /admin/reconcile` can discover out-of-band changes and recover unfinished work. No periodic scan or processing on reads. Catalog fields come from JSON, never embedded descriptions. See `Readme.md` → “When artwork is processed” for recovery and retry semantics.
 - **AI metadata**: Optional OpenAI integration generates titles/descriptions. Controlled via `/admin/config`.
 
@@ -588,7 +557,7 @@ Layering (no cycles): `config → sidecars → media → ai_metadata → curatio
 | `/admin/api/new-files`         | GET      | JSON: pending files                                      |
 | `/admin/reconcile`             | POST     | Queue a discovery pass after out-of-band volume changes  |
 | `/admin/image/{image_name}`    | GET      | Image of any status for the admin (`?w=480\|1600\|2560`) |
-| `/images/[v<token>/]{name}`    | GET      | Approved originals and `.derived/` WebP derivatives      |
+| `/images/[v<token>/]{name}`    | GET      | Approved `.derived/` WebP and JPEG previews              |
 | `/admin/upload`                | POST     | Upload artwork                                           |
 | `/admin/import-path`           | POST     | Import from filesystem                                   |
 | `/admin/metadata/{image_name}` | POST     | Save image metadata                                      |
@@ -687,7 +656,7 @@ Releases use semantic versioning (`X.Y.Z`) with GitHub tagged releases.
 
 ### Infrastructure
 
-- **Hosting**: Railway (dedicated project), Procfile: `uvicorn main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"`
+- **Hosting**: Railway (dedicated project), Procfile: `uvicorn main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*" --no-access-log`
 - **DNS**: Cloudflare nameservers. Apex domain (`artazzen.com`) is canonical.
 - **www redirect**: `www.artazzen.com` → `artazzen.com` via Cloudflare 301 permanent redirect rule. `www` uses a proxied DNS record that resolves through Cloudflare edge IPs.
 - **CDN/Proxy**: Cloudflare proxy enabled on apex — provides SSL termination, DDoS protection, and caching.
@@ -700,11 +669,13 @@ Images are always served from `/images` (`media.PublicImageFiles`), with or with
 
 ### PR environment images
 
-A PR environment's volume starts empty; the repository holds no artwork. `railway.json` makes PR environments (only) start with `python scripts/seed_images.py start`, which downloads the seed archive behind the read-only link in `SEED_ARCHIVE_URL` and unpacks it into `IMAGES_DIR` (never overwriting a file already on the volume, never in production) and then runs the `Procfile` web command. Staging and production start from the `Procfile` directly. `scripts/seed-env-images.sh` fills a volume by hand over `railway ssh`. Environments never hold the bucket's keys (`SEED_S3_*`): only `seed_images.py push` and `link` use them, on a trusted machine. Setup is in `BRANCHING_STRATEGY.md` under "Seeding preview images".
+A PR environment's volume starts empty; the repository holds no artwork. PR environments are copies of `pr-preview-base-env`, and `.railway/railway.ts` gives that base (only) the start command `python scripts/seed_images.py start` (with a Procfile fallback for branches without the script). In a PR environment that command downloads the seed archive behind the read-only link in `SEED_ARCHIVE_URL` and unpacks it into `IMAGES_DIR` (never overwriting a file already on the volume, never in production) and then runs the `Procfile` web command. In the base itself the seeder copies nothing, since only `<name>-pr-<n>` environments are seeded; `staging-dev` and production start from the `Procfile` directly. Railway reads `.railway/` only when `railway config apply` is run (see `.railway/README.md`). `scripts/seed-env-images.sh` fills a volume by hand over `railway ssh`. On a trusted machine, use `./scripts/manage-seed.sh download` before editing, `publish` to review, then `publish --yes` for a conditional replacement. Use `renew` for a new link. Reserve `seed_images.py push` for initial creation only: it overwrites without checking the revision. Never put bucket keys on the preview base. Follow `.railway/README.md` for setup and verification.
 
 ### Cloudflare cache purge
 
-Set `CLOUDFLARE_API_TOKEN` (a token with only Zone → Cache Purge) and `CLOUDFLARE_ZONE_ID` on the Railway service. With both set, unapproving or deleting an image purges its edge copies by cache tag, and versioned image URLs may stay on the edge for a year. With either unset, purge is skipped and shared caches are capped at one day (`s-maxage=86400`). A failed purge logs a warning and never fails the admin action.
+Set `CLOUDFLARE_API_TOKEN` (a token with only Zone → Cache Purge) and `CLOUDFLARE_ZONE_ID` on the Railway service. With both set, unapproving or deleting an image purges its edge copies by cache tag, and versioned image URLs may stay on the edge for a year. With either unset, purge is skipped and shared caches are capped at one day (`s-maxage=86400`). A failed purge logs a warning and never fails the admin action. Image and page purges share one queue (`media._queue_purge`): tags are sent together in one request about a second after the first change, then at most one request every 15 seconds, because the Free plan allows 5 tag purges a minute for the whole account. A second purge about 15 seconds later catches late arrivals, but not responses reaching the edge after that repeat. `media.CacheTagMiddleware` checks the last local invalidation of each response’s tag (`pages` for HTML and the sitemap, `img-*` per artwork). If the tag changed since the request began, the response is `no-store`. If headers already went out, the app queues that tag again when the body finishes. Shutdown, and the exit of a command such as `manage_sidecars.py`, send whatever is still queued.
+
+Public pages are purged the same way, all at once, by the tag `pages` (see Page caching). Cloudflare does not cache HTML by default: pages are cached only once a Cache Rule on the zone makes the public paths eligible. That rule must not match `/admin`, and should leave Edge TTL and Browser TTL on "respect origin" so the app's headers decide. Without the rule the headers change nothing, except for artwork pages whose URL ends in an image extension, which Cloudflare caches by default. With purge unset, pages stay on the edge for at most 5 minutes.
 
 ### Admin Authentication
 
@@ -732,7 +703,7 @@ See `.env.example` for the full list. Key vars:
 | `AI_MAX_RETRIES`                   | `5`                    | Targeted retries after a failed automatic AI attempt                                                                |
 | `AI_RETRY_DELAY_SECONDS`           | `60`                   | Minimum wait between those automatic retries                                                                        |
 | `MAX_UPLOAD_SIZE_MB`               | `50`                   | Max upload file size                                                                                                |
-| `CLOUDFLARE_API_TOKEN`             | _(none)_               | Cache Purge token; with the zone id, enables purge on unapprove/delete                                              |
+| `CLOUDFLARE_API_TOKEN`             | _(none)_               | Cache Purge token; with the zone id, enables purge of images and public pages                                       |
 | `CLOUDFLARE_ZONE_ID`               | _(none)_               | Cloudflare zone of the site                                                                                         |
 | `FIRE_OPAL_PAYLINK_URL`            | _(none)_               | Hosted pay link for the Fire Opal membership on `/join` (https only)                                                |
 | `SUPPORT_LINKS`                    | _(none)_               | `Label\|URL; Label\|URL` sponsorship links on `/join` (https only)                                                  |

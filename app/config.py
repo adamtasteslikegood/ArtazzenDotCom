@@ -32,6 +32,9 @@ DISPLAY_WIDTH = 1600
 LARGE_WIDTH = 2560
 DERIVATIVE_WIDTHS = (THUMB_WIDTH, DISPLAY_WIDTH, LARGE_WIDTH)
 WEBP_QUALITY = 80
+SOCIAL_WIDTH = 1200
+# Temporary backfill compatibility. No other value enables public originals.
+PUBLIC_ORIGINALS = os.getenv("PUBLIC_ORIGINALS") == "true"
 # Cloudflare cache purge for images that stop being public; both optional.
 CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
 CLOUDFLARE_ZONE_ID = os.getenv("CLOUDFLARE_ZONE_ID", "").strip()
