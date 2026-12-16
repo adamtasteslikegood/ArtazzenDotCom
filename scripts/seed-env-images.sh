@@ -13,7 +13,8 @@ Usage:
 Copies a local folder (default: test_data/images) into the environment's image
 volume, not a bucket. This is a one-off copy, not a template for future PRs.
 Same-named files are overwritten; nothing is deleted. Production is refused.
-For automatic seeding, use scripts/seed_images.py push (see .railway/README.md).
+To change the artwork every new preview starts with, use scripts/manage-seed.sh
+(see .railway/README.md).
 
 With --from-archive nothing is sent from this machine: the environment
 downloads its seed archive again (see scripts/seed_images.py). Files that

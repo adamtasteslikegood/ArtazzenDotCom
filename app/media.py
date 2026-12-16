@@ -43,7 +43,9 @@ PAGE_EDGE_SECONDS = 7 * 86400
 PAGE_EDGE_SECONDS_NO_PURGE = 300
 # Cloudflare's Free plan allows 5 tag purges a minute, across the account, and
 # 100 tags in one. Purges wait PURGE_SETTLE so one admin action's tags share a
-# request, and requests are at least PURGE_INTERVAL apart.
+# request, and requests are at least PURGE_INTERVAL apart. Each tag is purged
+# again in a later request: a response built before the change can reach the edge
+# after the first purge, and would otherwise stay there until the next change.
 PURGE_SETTLE = 1.0
 PURGE_INTERVAL = 15.0
 PURGE_BATCH = 100
@@ -289,6 +291,7 @@ def admin_gallery() -> list[dict[str, Any]]:
     for row in rows:
         row["url"] = admin_url(row["name"])
         row["thumb_url"] = admin_url(row["name"], config.THUMB_WIDTH)
+        row["display_url"] = admin_url(row["name"], config.DISPLAY_WIDTH)
     return rows
 
 
@@ -635,6 +638,7 @@ def purge_configured() -> bool:
 _purge_lock = threading.Lock()
 _purge_sending = threading.Lock()  # one request at a time; shutdown waits its turn
 _purge_pending: dict[str, str] = {}  # cache tag -> what it is, for the log
+_purge_repeat: dict[str, str] = {}  # tags sent once, waiting for their second purge
 _purge_timer: threading.Timer | None = None
 _purge_sent_at = float("-inf")
 
@@ -655,8 +659,12 @@ def _queue_purge(tag: str, what: str) -> None:
             _arm_purge()
 
 
-def _take_purge_batch(*, rearm: bool) -> dict[str, str]:
-    """Claim the next request's tags; with `rearm`, schedule the rest."""
+def _take_purge_batch(*, final: bool) -> dict[str, str]:
+    """Claim the next request's tags and, unless `final`, schedule what is left.
+
+    New tags go first and are kept for a second purge; `final` skips that,
+    because nothing is being served any more.
+    """
     global _purge_timer, _purge_sent_at
     with _purge_lock:
         if _purge_timer is not None:
@@ -664,13 +672,20 @@ def _take_purge_batch(*, rearm: bool) -> dict[str, str]:
             _purge_timer = None
         if not purge_configured():
             return {}
-        batch = {
+        first = {
             tag: _purge_pending.pop(tag) for tag in sorted(_purge_pending)[:PURGE_BATCH]
         }
+        again = {
+            tag: _purge_repeat.pop(tag)
+            for tag in sorted(_purge_repeat)[: PURGE_BATCH - len(first)]
+        }
+        batch = first | again
         if batch:
             _purge_sent_at = time.monotonic()
-        if rearm and _purge_pending:
-            _arm_purge()
+        if not final:
+            _purge_repeat.update(first)
+            if _purge_pending or _purge_repeat:
+                _arm_purge()
         return batch
 
 
@@ -685,7 +700,7 @@ def flush_purges(*, drain: bool = False) -> None:
     not one per request.
     """
     with _purge_sending:
-        while batch := _take_purge_batch(rearm=not drain):
+        while batch := _take_purge_batch(final=drain):
             try:
                 response = httpx.post(
                     "https://api.cloudflare.com/client/v4/zones/"

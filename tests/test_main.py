@@ -4403,6 +4403,7 @@ def _configure_purge(monkeypatch, calls, *, status_code=200, error=None):
 
     monkeypatch.setattr(media, "threading", SimpleNamespace(Timer=Timer))
     monkeypatch.setattr(media, "_purge_pending", {})
+    monkeypatch.setattr(media, "_purge_repeat", {})
     monkeypatch.setattr(media, "_purge_timer", None)
     monkeypatch.setattr(media, "_purge_sent_at", float("-inf"))
 
@@ -4665,6 +4666,7 @@ def test_public_misses_are_read_only_and_admin_reconcile_repairs(
         assert media.admin_url("a.jpg", 480) in authed_client.get(path).text
     row = authed_client.get("/admin/api/new-files").json()["gallery"][0]
     assert row["url"] == media.admin_url("a.jpg")
+    assert row["display_url"] == media.admin_url("a.jpg", 1600)
     assert authed_client.get(row["thumb_url"]).content == source.read_bytes()
     assert authed_client.post("/admin/reconcile").status_code == 202
     authed_client.portal.call(intake.idle)
@@ -5221,8 +5223,20 @@ def test_purges_share_one_request_and_keep_their_distance(monkeypatch):
     assert media.PURGE_INTERVAL - 1 < timers[1].interval <= media.PURGE_INTERVAL
     media.flush_purges()
     assert len(calls) == 2
-    media.flush_purges()  # nothing queued: nothing sent
-    assert len(calls) == 2
+
+
+def test_each_purge_is_repeated_once(monkeypatch):
+    """A page built before a change can reach the edge after the first purge."""
+    calls = []
+    timers = _configure_purge(monkeypatch, calls)
+    media.purge_pages()
+    timers[0].function()
+    assert len(timers) == 2  # the repeat is scheduled, an interval later
+    assert media.PURGE_INTERVAL - 1 < timers[1].interval <= media.PURGE_INTERVAL
+    timers[1].function()
+    media.flush_purges()  # nothing is left to send
+    assert len(timers) == 2
+    assert [kwargs["json"] for _, kwargs in calls] == [{"tags": [media.PAGES_TAG]}] * 2
 
 
 def test_more_tags_than_one_request_holds_wait_for_the_next(monkeypatch):
@@ -5235,7 +5249,13 @@ def test_more_tags_than_one_request_holds_wait_for_the_next(monkeypatch):
     assert [len(kwargs["json"]["tags"]) for _, kwargs in calls] == [media.PURGE_BATCH]
     assert len(timers) == 2  # the rest is scheduled, an interval later
     media.flush_purges()
-    assert [len(kwargs["json"]["tags"]) for _, kwargs in calls][1:] == [5]
+    media.flush_purges()
+    media.flush_purges()
+    sent = [kwargs["json"]["tags"] for _, kwargs in calls]
+    assert all(len(tags) <= media.PURGE_BATCH for tags in sent)
+    tags = [tag for batch in sent for tag in batch]
+    assert len(set(sent[0] + sent[1])) == media.PURGE_BATCH + 5  # new tags go first
+    assert all(tags.count(tag) == 2 for tag in tags)
 
 
 def test_shutdown_drains_every_queued_batch_until_one_fails(monkeypatch):
@@ -5286,7 +5306,8 @@ def test_shutdown_waits_for_a_purge_the_timer_is_still_sending(monkeypatch):
     timer.join(5)
     shutdown.join(5)
     assert not shutdown.is_alive()
-    assert calls == [[media.cache_tag("a.jpg")], [media.PAGES_TAG]]
+    image = media.cache_tag("a.jpg")
+    assert calls == [[image], [media.PAGES_TAG, image]]  # with the image's repeat
 
 
 def test_a_command_sends_its_queued_purges_when_it_exits(tmp_path):
