@@ -33,7 +33,7 @@ In **ArtazZen.com → pr-preview-base-env → ArtazzenDotCom → Variables** che
 
 `AI_METADATA_ENABLED` is an app default, not access control. Saved admin settings override defaults, and branch code can use an inherited key directly. Revoke the key in OpenAI to cut off access across existing previews. Leave `OPENAI_IMAGE_METADATA_TEMPERATURE` unset on the preview base (default `0.6`, omitted for reasoning models).
 
-No production changes are required. The token limit and timeout can stay. Leave `PORT` to Railway. Never put bucket credentials on the gallery to seed it. Check existing previews separately: switching the base does not scrub old environments. If a production key reached PR code, rotate it at the provider and update the legitimate consumers.
+The config declares seven common variable names plus `SEED_ARCHIVE_URL` for the preview base (8 total), 14 names for staging and 17 for production. No production changes are required. The token limit and timeout can stay. Leave `PORT` to Railway. Never put bucket credentials on the gallery to seed it. Check existing previews separately: switching the base does not scrub old environments. If a production key reached PR code, rotate it at the provider and update the legitimate consumers.
 
 ## 2. Publish once or renew the link
 
