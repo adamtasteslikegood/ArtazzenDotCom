@@ -83,8 +83,14 @@ A Cloudflare Worker with a list of known routes, a page cache and
 stale-on-error. It caches the HTML that Jinja already renders; it does not
 rebuild the templates in JavaScript. Unknown paths stop at the edge, and
 visitors keep getting the last good page while Railway deploys or is down.
-Railway accepts requests from the Worker only, but it still runs all day and owns
-the only copy of the images.
+Railway accepts requests only through the Worker. Before calling this done,
+disable the Railway-provided domain and put a dedicated proxied origin hostname
+behind Cloudflare. The Worker strips any client-supplied origin credential and
+injects a secret stored only in Cloudflare; an edge rule rejects origin requests
+without it before they reach Railway. Verify that the Railway hostname is
+unavailable, the origin rejects a credential-less request at Cloudflare, and
+random direct probes produce no Railway request or log activity. Railway still
+runs all day and owns the only copy of the images.
 
 ### Step 2: images in object storage
 
@@ -144,9 +150,13 @@ Railway sleeps a service after about 10 minutes without outbound traffic.
 - **Nothing inside may call out on a timer.** A failed AI request is retried up to
   5 times, at least 60 seconds apart, and error reporting may send heartbeats.
   Calls over Railway's private network count too.
-- **Waking must be fast and lose nothing.** Each start re-validates every sidecar
-  and both registries. Startup recovery re-finds unfinished work, so nothing is
-  lost, but the first admin click pays for it.
+- **Waking must be fast and lose nothing.** Each start validates and migrates
+  sidecars, ensures the registry files exist, migrates legacy collections and
+  re-syncs series mirrors. It does not run the full registry schema and
+  referential validation from `manage_sidecars.py validate`; run that check
+  before enabling sleep, and add it to startup if recovery depends on it.
+  Startup intake re-finds unfinished work, so nothing is lost, but the first
+  admin click pays for it.
 - **The volume may block it.** The dashboard reportedly disables the Serverless
   switch for a service with a volume, though sleep may still be possible another
   way. Not confirmed: test it in `staging-dev`. If the switch is
