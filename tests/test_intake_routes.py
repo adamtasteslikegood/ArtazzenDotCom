@@ -162,7 +162,7 @@ def test_shared_sidecar_is_hidden_for_all_owners_and_retained_on_delete(
     path = tmp_path / "study.json"
     path.write_text('{"title":"Kept","status":"approved"}')
     purges = []
-    monkeypatch.setattr(media, "purge_public", purges.append)
+    monkeypatch.setattr(media, "purge_public", lambda name, ticket: purges.append(name))
     assert client.post("/admin/unapprove/study.jpg").is_success
     assert set(purges) == {"study.jpg", "study.PNG"}
     assert client.post("/admin/delete/study.jpg").is_success
@@ -225,7 +225,7 @@ def test_paired_replacement_orders_visibility_and_purges(
             observed.append((image.read_bytes(), media._is_approved(image.name)))
 
     monkeypatch.setattr(routes_admin.os, "replace", observe)
-    monkeypatch.setattr(media, "purge_public", purges.append)
+    monkeypatch.setattr(media, "purge_public", lambda name, ticket: purges.append(name))
     result = client.post(
         "/admin/upload?force=true",
         files=[
@@ -343,7 +343,7 @@ def test_failed_rollback_does_not_restore_approval(admin, tmp_path, monkeypatch)
     sidecar = image.with_suffix(".json")
     sidecar.write_text('{"title":"old","status":"approved"}')
     purges = []
-    monkeypatch.setattr(media, "purge_public", purges.append)
+    monkeypatch.setattr(media, "purge_public", lambda name, ticket: purges.append(name))
     replace = os.replace
 
     def fail(src, dst):

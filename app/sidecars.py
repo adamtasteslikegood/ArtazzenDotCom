@@ -83,9 +83,17 @@ sidecar_mutation_lock = TwoLayerLock(
 
 
 def _atomic_write_json(
-    path: Path, data: dict[str, Any], *, create_only: bool = False
+    path: Path,
+    data: dict[str, Any],
+    *,
+    create_only: bool = False,
+    durable: bool = False,
 ) -> None:
-    """Write JSON atomically to reduce corruption risk across workers."""
+    """Write JSON atomically to reduce corruption risk across workers.
+
+    `durable` also flushes the file and its directory to disk, so the write
+    survives a host crash, not just a killed process.
+    """
     if path.is_symlink():
         raise ValueError("Refusing to write a symlinked JSON file")
     candidate_path = os.path.join(os.path.realpath(path.parent), path.name)
@@ -108,11 +116,20 @@ def _atomic_write_json(
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
             tmp_file.write(text)
+            if durable:
+                tmp_file.flush()
+                os.fsync(tmp_file.fileno())
         if create_only:
             with suppress(FileExistsError):
                 os.link(tmp_name, safe_path)
         else:
             os.replace(tmp_name, safe_path)
+        if durable:
+            dir_fd = os.open(safe_path.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
     finally:
         Path(tmp_name).unlink(missing_ok=True)
 
