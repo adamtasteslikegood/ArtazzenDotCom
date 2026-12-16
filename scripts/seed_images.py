@@ -23,7 +23,7 @@ link   Print a new read-only link to the archive already in the bucket.
 
 What an environment needs is the link, and nothing else:
 
-    SEED_ARCHIVE_URL           https link to the archive; never a credential
+    SEED_ARCHIVE_URL           private HTTPS link, not the bucket keys
 
 The link is a presigned URL. It can read that one object until it expires
 (at most 90 days) and cannot write, delete or list anything. Renew it with
@@ -598,7 +598,7 @@ def main(argv: list[str] | None = None) -> int:
         link = presigned_link(client, source.bucket, source.key, args.days)
         expires = datetime.now(UTC) + timedelta(days=args.days)
         print(
-            f"Set {ARCHIVE_URL_VAR} on the base environment to the link below "
+            f"Set {ARCHIVE_URL_VAR} on pr-preview-base-env to the link below "
             f"(not sealed). It works until {expires:%Y-%m-%d}.",
             file=sys.stderr,
         )

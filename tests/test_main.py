@@ -1874,20 +1874,92 @@ def test_seed_start_pulls_only_in_pull_request_environments(monkeypatch):
         "run_pull",
         lambda environ: pulled.append(environ["RAILWAY_ENVIRONMENT_NAME"]) or "ok",
     )
-    for name in ("staging-dev", "production", "pr-preview", "my-pr-12-copy", ""):
+    for name in (
+        "staging-dev",
+        "production",
+        "pr-preview-base-env",
+        "my-pr-12-copy",
+        "",
+    ):
         seed.start({**ARCHIVE_ENV, "RAILWAY_ENVIRONMENT_NAME": name})
     assert pulled == []
     seed.start({**ARCHIVE_ENV, "RAILWAY_ENVIRONMENT_NAME": "ArtazzenDotCom-pr-252"})
     assert pulled == ["ArtazzenDotCom-pr-252"]
 
 
-def test_only_pr_environments_use_the_seeding_start_command():
-    railway = json.loads((REPO_ROOT / "railway.json").read_text())
-    assert railway["environments"] == {
-        "pr": {"deploy": {"startCommand": "python scripts/seed_images.py start"}}
-    }
-    # No base start command: staging and production keep the Procfile.
-    assert "deploy" not in railway
+def test_railway_iac_replaces_legacy_config():
+    # Config as Code is gone; Railway would still auto-detect a root file.
+    assert not (REPO_ROOT / "railway.json").exists()
+    assert not (REPO_ROOT / "railway.toml").exists()
+    assert (REPO_ROOT / ".railway" / "railway.ts").is_file()
+
+
+def test_railway_iac_keeps_bucket_and_openai_keys_off_the_preview_base():
+    source = (REPO_ROOT / ".railway" / "railway.ts").read_text()
+    shared = source[
+        source.index("const env: Record<string, VariableValue> = {") : source.index(
+            "if (isPreviewBase) {"
+        )
+    ]
+    preview_base = source[
+        source.index("if (isPreviewBase) {") : source.index("} else {")
+    ]
+    elsewhere = source[source.index("} else {") : source.index("if (isProduction) {")]
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY"):
+        assert f"    {name}: preserve()" not in shared
+        assert f"env.{name} = " not in preview_base
+        assert f"env.{name} = preserve();" in elsewhere
+
+
+def _railway_iac_start_command() -> str:
+    source = (REPO_ROOT / ".railway" / "railway.ts").read_text()
+    match = re.search(r"const SEEDING_START_COMMAND =\n(.*?);\n", source, re.DOTALL)
+    assert match, "SEEDING_START_COMMAND not found in .railway/railway.ts"
+    # Concatenated single- or double-quoted JS string literals (Prettier may
+    # pick either quote style).
+    literal = r"'((?:[^'\\]|\\.)*)'" + "|" + r'"((?:[^"\\]|\\.)*)"'
+    parts = re.findall(literal, match.group(1))
+    return "".join(
+        re.sub(r"\\(.)", r"\1", single or double) for single, double in parts
+    )
+
+
+def test_railway_iac_start_command_falls_back_to_the_procfile(tmp_path):
+    import subprocess
+
+    command = _railway_iac_start_command()
+    seed = _seed_module()
+    web = seed.procfile_web_command().replace("$PORT", '"$PORT"')
+    assert command == (
+        "sh -c 'if [ -f scripts/seed_images.py ]; then exec python "
+        f"scripts/seed_images.py start; else exec {web}; fi'"
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("python", "uvicorn"):
+        fake = bin_dir / name
+        fake.write_text(f'#!/bin/sh\necho {name} "$@"\n')
+        fake.chmod(0o755)
+    branch = tmp_path / "branch"
+    (branch / "scripts").mkdir(parents=True)
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "PORT": "8080"}
+
+    def run() -> str:
+        result = subprocess.run(
+            ["sh", "-c", command],
+            capture_output=True,
+            check=True,
+            cwd=branch,
+            env=env,
+            text=True,
+            timeout=30,
+        )
+        return result.stdout.strip()
+
+    # A branch cut before the seeder existed starts from the Procfile line.
+    assert run().startswith("uvicorn main:app --host 0.0.0.0 --port 8080 ")
+    (branch / "scripts" / "seed_images.py").write_text("")
+    assert run() == "python scripts/seed_images.py start"
 
 
 def _run_seed_script(tmp_path, *args, env=None):
