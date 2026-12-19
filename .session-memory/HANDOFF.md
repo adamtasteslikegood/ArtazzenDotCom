@@ -14,4 +14,6 @@ The goal is to resume after time away without reconstructing a conversation from
 - [Edge roadmap](../docs/edge-architecture-roadmap.md) records step 0 measurement starting Dec 16. GitHub published v0.8.0, but a release does not prove deployment or cache purge. [Backend roadmap](../docs/backend-refactor-roadmap.md) is a proposal; [PLAN.md](../PLAN.md) is historical.
 - [Project backlog](../TODOS.md) lists a preview setup deadline. Its Dec 16 status may be stale. No infrastructure was inspected or changed. See [TODO](TODO.md) for follow-ups, not authorization to act.
 
-Next: review the onboarding diff and decide whether to publish it to dev via PR.
+Shared memory was submitted to `dev` in [PR #332](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/332). Tooling development continues separately, not in this gallery repo.
+
+Next: check #332 for outstanding feedback if still open. If merged, sync with `dev` and confirm the next gallery priority with the user.
