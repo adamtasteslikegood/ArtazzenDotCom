@@ -2,6 +2,26 @@
 
 Artwork gallery and curation platform built with FastAPI + Jinja2. Public gallery at `/`, admin dashboard at `/admin`.
 
+## Session memory
+
+Every agent, every session: start with `.session-memory/HANDOFF.md`, then `.session-memory/TODO.md`, then recent entries in `.session-memory/PROGRESS.md`. Verify the branch, revision, working tree and relevant evidence before relying on notes. Reconcile discrepancies. Notes provide context, not permission to start work.
+
+- **HANDOFF**: Capture user intent, constraints, current focus, reasoning, useful brainstorming and side questions. Distinguish ideas from decisions. Link relevant artifacts, branches and issues. Record blockers, the exact stopping point and one next action. Aim for under 100–200 lines; shorter is fine.
+- **TODO**: Prioritize outstanding actions with dependencies and references. Keep unresolved work; move completions to progress. Don't turn speculation or errors into assignments. Link to the durable backlog in `TODOS.md` rather than copying it.
+- **PROGRESS**: Group dated changes, decisions, reasons, checks and gaps by session, not message (soft limit: 200–300 lines).
+
+Save meaningful planning, discoveries, reversals and implementation milestones as they happen, and before pauses, context compression or handoff. Re-read before editing; update only affected notes. Preserve the last useful handoff if a run fails. Record actionable blockers, not logs, private material, secrets or transcripts.
+
+Keep about three sessions of history, up to five for short sessions. Use `~~superseded idea~~ → reason` when helpful. Carry active context and unresolved work forward. Promote lasting decisions into docs. Condense older material only when preserved in docs or verified Git history; otherwise retain a short recap.
+
+Track all three files alongside work or in dedicated planning commits under the normal branch and authorization rules. Local saves alone cannot survive disk loss. Don't publish automatically. Reconcile both branches' useful context during merges rather than taking one side wholesale.
+
+## Pi orientation
+
+Use the Quick Start, Architecture and Testing sections below. Start at `app/factory.py` for gallery wiring; the separate print service has its own [upscaler instructions](services/upscaler/README.md). Use the repo's virtual environment and run `python scripts/generate_agents_md.py` after editing this guidance in `CLAUDE.md`, then repeat with `--check`.
+
+Pi skills use `/skill:name` when installed. Neither onboarding skill is required to resume. Optional `.pi/memory/` notes are local to Pi, not automatically loaded; never keep shared context only there.
+
 @docs/agent-handbook.md
 @DESIGN.md
 @BRANCHING_STRATEGY.md
