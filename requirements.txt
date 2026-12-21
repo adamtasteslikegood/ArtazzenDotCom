@@ -64,7 +64,7 @@ types-pillow==10.2.0.20240822
 typing-extensions==4.16.0
 typing-inspection==0.4.5
 ujson==6.1.0
-urllib3==2.8.0
+urllib3==2.8.1
 uvicorn==0.56.0
 uvloop==0.23.0
 watchfiles==1.3.0
