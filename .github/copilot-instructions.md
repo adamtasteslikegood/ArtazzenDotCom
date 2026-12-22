@@ -6,7 +6,13 @@ ArtazzenDotCom is a FastAPI + Jinja2 artwork gallery and curation platform. Publ
 
 ## Code Review
 
-When reviewing a pull request, follow `.github/instructions/code-review.instructions.md`. In short: report every finding in the first review; on later passes comment only on lines changed since your last review, and raise new findings on unchanged code only if they are critical; do not repeat points already answered in resolved threads; quote the code or documentation each finding relies on; and calibrate to a single-admin, single-process app with hundreds of images at most.
+- Flag concrete regressions in changed behavior using repository evidence; avoid formatting-only comments and speculative scale concerns.
+- Check admin mutations and uploads for authentication, path safety, validation, and exposure of private originals or unapproved artwork through public routes.
+- Check sidecar and curation registry changes against their schemas; preserve fields, atomic writes, membership and ordering, and safe concurrent updates.
+- Check media and cache changes for approved-only derivatives, correct invalidation and purges, and stale public pages or previews.
+- Check SEO changes for consistent canonical, Open Graph, JSON-LD, robots and sitemap output for approved works.
+- Check intake and background work for lost or duplicated work, stale state, and regression tests; preserve acyclic app layers and `Static/` capitalization.
+- On follow-up reviews, avoid repeating resolved feedback and focus on changed lines unless an unchanged issue is critical.
 
 ## Architecture
 
