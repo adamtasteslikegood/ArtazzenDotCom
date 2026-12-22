@@ -82,6 +82,6 @@ file age. GitHub usage by model does not prove that other tools are unused.
 ## References
 
 - GitHub Docs, Adding repository custom instructions for GitHub Copilot:
-https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/add-custom-instructions/add-repository-instructions
+  https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/add-custom-instructions/add-repository-instructions
 - GitHub Docs, Using custom instructions to unlock the power of Copilot code review:
-https://docs.github.com/en/copilot/tutorials/customize-code-review#organizing-instructions-across-files
+  https://docs.github.com/en/copilot/tutorials/customize-code-review#organizing-instructions-across-files
