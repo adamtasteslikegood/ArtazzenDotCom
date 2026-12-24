@@ -21,17 +21,25 @@ router = APIRouter()
 
 
 def _page(request: Request, template: str, context: dict[str, Any]) -> Response:
-    """Render a public page with the cache headers all public pages share."""
-    if not markdown.may_get_markdown(request):
+    """Render a public page, as Markdown for clients that ask for it.
+
+    Call it from a sync route, which runs in a worker thread: converting a
+    large gallery takes long enough to hold up the event loop.
+    """
+    vary = {"Vary": "Accept"}
+    if not markdown.wanted(request):
         return config.templates.TemplateResponse(
-            request, template, context, headers=media.page_headers()
+            request, template, context, headers=media.page_headers() | vary
         )
     # Cloudflare ignores `Vary: Accept` by default. Keeping Markdown out of the
     # edge cache means a browser can never be sent it.
-    html = config.templates.TemplateResponse(request, template, context).body
-    return HTMLResponse(
-        markdown.absolute_links(bytes(html), str(request.base_url)),
-        headers=media.NO_STORE,
+    html = config.templates.get_template(template).render(
+        {**context, "request": request}
+    )
+    return Response(
+        markdown.from_html(html, str(request.base_url)),
+        media_type=markdown.CONTENT_TYPE,
+        headers=media.NO_STORE | vary,
     )
 
 
