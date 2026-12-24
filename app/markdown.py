@@ -29,7 +29,7 @@ _ALT_SPECIALS = re.compile(r"([\\\[\]`*_<>&!])")
 
 def wanted(request: Request) -> bool:
     """Whether the client accepts text/markdown (`q=0` refuses it)."""
-    return accepts_markdown(request.headers.get("accept", ""))
+    return accepts_markdown(", ".join(request.headers.getlist("accept")))
 
 
 def from_html(html: str, base_url: str) -> str:

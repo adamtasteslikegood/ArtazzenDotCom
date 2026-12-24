@@ -8185,6 +8185,25 @@ def test_refused_markdown_is_the_plain_page(client, tmp_path, monkeypatch):
     assert refused.headers["cache-tag"] == media.PAGES_TAG
 
 
+def test_repeated_accept_headers_are_one_list(client, tmp_path, monkeypatch):
+    _curation_fixture(tmp_path, monkeypatch)
+    for values in (
+        ("text/html;q=0.9", "text/markdown"),
+        ("text/html", "text/markdown;q=0"),
+    ):
+        split = client.get("/", headers=[("Accept", value) for value in values])
+        joined = client.get("/", headers={"Accept": ", ".join(values)})
+        assert split.headers == joined.headers, values
+        assert split.text == joined.text, values
+    assert (
+        client.get(
+            "/", headers=[("Accept", "text/html;q=0.9"), ("Accept", "text/markdown")]
+        )
+        .headers["content-type"]
+        .startswith("text/markdown")
+    )
+
+
 def _markdown_links(text):
     """Destination of each link and image a Markdown reader would see."""
     from markdown_it import MarkdownIt
