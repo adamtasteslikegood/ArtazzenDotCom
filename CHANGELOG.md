@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- AI agents that send `Accept: text/markdown` now get the gallery, artwork, collection and join pages as Markdown at the same URLs, converted by [md4a](https://pypi.org/project/md4a-fastapi/). Links and image URLs are absolute, page controls are left out, and the `Content-Signal` header is kept. These responses are `no-store`. Before this reaches production, add the Cloudflare Cache Rule "Bypass cache for Markdown" (see "Cloudflare cache purge" in `CLAUDE.md`); until it is on, agents get HTML for any page the edge has cached.
+
+### Fixed
+
+- Gallery and collection links to artwork whose file name has a space or a character such as `#`, `?` or `%` are now percent-encoded. A name with `#`, `?` or `%` used to lead to a missing page.
+
 ## [0.8.0] - 2026-12-16
 
 ### Added

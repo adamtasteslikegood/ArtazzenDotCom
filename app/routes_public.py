@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from starlette import status
 
-from app import config, curation, media, seo, sidecars
+from app import config, curation, markdown, media, seo, sidecars
 
 logger = logging.getLogger(__name__)
 
@@ -20,8 +20,16 @@ router = APIRouter()
 
 def _page(request: Request, template: str, context: dict[str, Any]) -> Response:
     """Render a public page with the cache headers all public pages share."""
-    return config.templates.TemplateResponse(
-        request, template, context, headers=media.page_headers()
+    if not markdown.may_get_markdown(request):
+        return config.templates.TemplateResponse(
+            request, template, context, headers=media.page_headers()
+        )
+    # Cloudflare ignores `Vary: Accept` by default. Keeping Markdown out of the
+    # edge cache means a browser can never be sent it.
+    html = config.templates.TemplateResponse(request, template, context).body
+    return HTMLResponse(
+        markdown.absolute_links(bytes(html), str(request.base_url)),
+        headers=media.NO_STORE,
     )
 
 

@@ -7548,3 +7548,71 @@ def test_deployed_app_writes_no_access_log():
     # Railway's HTTP log already records every request; uvicorn's copy of it
     # is what exceeded the log limit. `uvicorn main:app` run by hand keeps it.
     assert "--no-access-log" in _seed_module().procfile_web_command().split()
+
+
+# ---------------------------------------------------------------------------
+# Markdown for agents (md4a)
+# ---------------------------------------------------------------------------
+
+MARKDOWN = {"Accept": "text/markdown, text/html;q=0.9"}
+
+
+def test_public_pages_negotiate_markdown(client, tmp_path, monkeypatch):
+    _curation_fixture(tmp_path, monkeypatch)
+    _configure_purge(monkeypatch, [])
+    monkeypatch.setattr(gallery_app.config, "CONTENT_SIGNAL", "ai-train=no")
+    for path in ("/", "/collections", "/collections/flora", "/artwork/a.jpg", "/join"):
+        # Twice: a stored copy would lose the headers on the second request.
+        for _ in range(2):
+            page = client.get(path, headers=MARKDOWN)
+            assert page.status_code == 200, path
+            assert page.headers["content-type"] == "text/markdown; charset=utf-8"
+            assert "accept" in page.headers["vary"].lower(), path
+            assert page.headers["cache-control"] == "no-store", path
+            assert "cache-tag" not in page.headers, path
+            assert page.headers["content-signal"] == "ai-train=no", path
+            assert page.headers["x-frame-options"] == "DENY", path
+            assert "](/" not in page.text, path
+            assert "\n# " in page.text, path
+
+        html = client.get(path, headers={"Accept": "text/html"})
+        assert html.headers["content-type"].startswith("text/html"), path
+        assert "accept" in html.headers["vary"].lower(), path
+        assert html.headers["cache-tag"] == media.PAGES_TAG, path
+
+
+def test_refused_markdown_gets_html(client, tmp_path, monkeypatch):
+    _curation_fixture(tmp_path, monkeypatch)
+    page = client.get("/", headers={"Accept": "text/html, text/markdown;q=0"})
+    assert page.headers["content-type"].startswith("text/html")
+
+
+def test_artwork_markdown_has_content_without_page_controls(
+    client, tmp_path, monkeypatch
+):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(root, "a b#1.jpg", title="Lotus", tags=["blue lotus", "ink"])
+    _add_image(root, "c.jpg", title="Fern")
+    path = "/artwork/a%20b%231.jpg"
+    assert f"](http://testserver{path} " in client.get("/", headers=MARKDOWN).text
+
+    text = client.get(path, headers=MARKDOWN).text
+    assert "# Lotus" in text
+    assert "* blue lotus\n* ink" in text
+    assert "[Gallery](http://testserver/)" in text
+    for control in ("Previous", "Next", "Full size", "Close", "Join the Collective"):
+        assert control not in text
+
+
+def test_markdown_does_not_reach_hidden_artwork_or_admin(
+    authed_client, tmp_path, monkeypatch
+):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(root, "secret.jpg", title="Unseen", status="pending")
+    hidden = authed_client.get("/artwork/secret.jpg", headers=MARKDOWN)
+    assert hidden.status_code == 404
+    assert "Unseen" not in hidden.text
+
+    admin = authed_client.get("/admin", headers=MARKDOWN)
+    assert admin.headers["content-type"].startswith("text/html")
+    assert "vary" not in admin.headers

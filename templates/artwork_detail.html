@@ -42,11 +42,11 @@
 
                 {% if artwork.tags %}
                 <p class="artwork-meta-label">Tags</p>
-                <div class="tag-list" style="margin-bottom: 1.5rem;">
+                <ul class="tag-list" style="margin: 0 0 1.5rem; padding: 0; list-style: none;">
                     {% for tag in artwork.tags %}
-                    <span class="tag-pill">{{ tag }}</span>
+                    <li class="tag-pill">{{ tag }}</li>
                     {% endfor %}
-                </div>
+                </ul>
                 {% endif %}
 
                 {% if collections %}
@@ -87,7 +87,7 @@
 
         {% if prev_artwork or next_artwork %}
         {% set from_query = ('?from=' ~ (came_from | urlencode)) if came_from else '' %}
-        <nav style="display: flex; justify-content: space-between; margin-top: 4rem; padding-top: 2rem; border-top: 1px solid var(--border-color);">
+        <nav class="artwork-pager" style="display: flex; justify-content: space-between; margin-top: 4rem; padding-top: 2rem; border-top: 1px solid var(--border-color);">
             {% if prev_artwork %}
             <a href="{{ url_for('artwork_detail', image_filename=prev_artwork) }}{{ from_query }}" class="button secondary">&larr; Previous</a>
             {% else %}
