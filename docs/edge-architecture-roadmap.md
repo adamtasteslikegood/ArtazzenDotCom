@@ -135,9 +135,9 @@ Seven requests ended in a 520, 522 or 530 at the edge.
   (32), `/license.txt` (32) and `/env` (32). 153 of the 1,156 are shaped like
   admin addresses, and 134 are page addresses that do not exist.
 - **Pages.** 157 of the 225 were `/robots.txt`. It is outside the Cache Rule and
-  the app sends it without a `Cache-Control` header, so its lifetime comes from
-  Cloudflare's defaults and not from the page headers: the live response shows
-  `max-age=14400`, 4 hours.
+  the app sends it without a `Cache-Control` header. The live response showed
+  `max-age=14400` (4 hours) for client caching. The edge retention time was not
+  measured; it cannot be read from that header.
 - **Admin.** Admin pages and previews are never cached, which is correct.
 - **Images.** Each new version of an image is fetched once and then shared with
   other locations through the upper tier.
@@ -149,9 +149,9 @@ minutes. There were 272 gaps of 10 minutes or more. Together they cover 9,197
 minutes, 91% of the week; the longest ran 149 minutes and the median 25.
 
 If sleep began 10 minutes into each gap, Railway would have been asleep for
-6,477 minutes, 64% of the week, and woken 272 times, about 39 a day. Seven in
-ten requests that reach Railway are scanner probes, so most of those wake-ups
-would probably be for a 404.
+6,477 minutes, 64% of the week, and woken 272 times, about 39 a day. These are
+estimates: the minute-level input and its sampling interval are not documented
+below. The overall probe share does not tell us which requests ended the gaps.
 
 This counts incoming requests only. Calls the app makes on its own, such as AI
 retries, also reset Railway's sleep clock and were not measured.
@@ -362,6 +362,18 @@ The proposal is to add `stale-if-error` to the page headers. The documentation
 says `s-maxage` turns the default off; it does not say `stale-if-error` turns it
 back on. That has to be proved before anything is built on it.
 
+Treat this as warm-cache mitigation, not origin independence. Test an expired,
+previously cached page with Railway unavailable, then repeat with a cold or
+hard-purged URL. Cloudflare cannot serve a stale copy it no longer has, so
+snapshots still address those misses.
+
+Test withdrawals before enabling any bounded stale window. Warm a detail page,
+its collection and the sitemap, withdraw the work, and verify after a hard purge
+that an origin failure does not bring back the old metadata. Page purges are
+queued, not confirmed synchronously. Also exercise an unconfirmed purge; if
+withdrawn content can still be served beyond the current freshness limit, do not
+enable stale serving until the withdrawal path can fail closed.
+
 ### Move C: publish snapshots
 
 This is the existing recommendation, ideas B and C, cut into four slices. Each
@@ -386,6 +398,9 @@ the board's, not decisions.
 | Add the allowlist rule? | Yes. It is a production Cloudflare change, so it has not been made                                                    |
 | Is sleep still a goal?  | Drop it: it can save at most about $0.75 a month. Judge moves B and C by uptime and by getting originals off one disk |
 | Move C now, or after B? | Prove B first. If B holds, pages already survive an outage and C is only about originals                              |
+
+The last view assumes a copy is still cached. Even if B works, C also keeps
+public pages available after eviction or purge, and on cold cache misses.
 
 ## The scanner rules
 
