@@ -1,12 +1,15 @@
 # Edge Architecture Roadmap
 
-Status: step 0 is nearly finished; nothing after it has started. Last updated
-2026-12-16.
+Status: step 0 is finished and its first week has been measured; nothing after
+it has started. Three next moves are proposed and not yet decided: see
+[Proposed next](#proposed-next). Last updated 2026-12-24.
 
-This is the repo copy of the four boards on the "Architecture roadmap" page of
-the Paper file "garden ink". Paper's free plan limits tool calls per month, so
-**this file is the one to read and update**; the boards are the illustrated
-version of 2026-12-14, and this copy was checked against them on 2026-12-15.
+This is the repo copy of the boards on the "Architecture roadmap" page of the
+Paper file "garden ink". The boards are the illustrated version and this file is
+the text version. **The two are kept in step: a change to one goes into the
+other.** Boards 01 to 04 were drawn on 2026-12-14. Boards 05 ("Step 0 results")
+and 06 ("What next") were added on 2026-12-24, and this file was updated to
+match them.
 
 It covers how the public site is cached and served, and how Railway could lose
 its volume and sleep. The application's internal layers are a separate plan:
@@ -14,15 +17,15 @@ its volume and sleep. The application's internal layers are a separate plan:
 
 ## Progress on step 0
 
-| Part                                                | State                                                                |
-| --------------------------------------------------- | -------------------------------------------------------------------- |
-| Smart Tiered Cache                                  | On since 2026-12-14                                                  |
-| Scanner block (WAF custom rules)                    | On since 2026-12-15; see [The scanner rules](#the-scanner-rules)     |
-| Cache headers, `Cache-Tag: pages`, purge on changes | In production since 0.7.0 (2026-12-16)                               |
-| Purge everything once after 0.7.0                   | Done 2026-12-16; no preview image cached before the release was left |
-| Cache Rule for public pages                         | On since 2026-12-16; see below                                       |
-| AI policy (`Content-Signal`)                        | In 0.8.0. After it reaches production, purge everything once more    |
-| Measure for a week                                  | Started 2026-12-16                                                   |
+| Part                                                | State                                                                                                    |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Smart Tiered Cache                                  | On since 2026-12-14                                                                                      |
+| Scanner block (WAF custom rules)                    | On since 2026-12-15; see [The scanner rules](#the-scanner-rules)                                         |
+| Cache headers, `Cache-Tag: pages`, purge on changes | In production since 0.7.0 (2026-12-16)                                                                   |
+| Purge everything once after 0.7.0                   | Done 2026-12-16; no preview image cached before the release was left                                     |
+| Cache Rule for public pages                         | On since 2026-12-16; see below                                                                           |
+| AI policy (`Content-Signal`)                        | In production since 0.8.0 (2026-12-16); see below                                                        |
+| Measure for a week                                  | Done, 17 to 23 December 2026; see [The week after step 0](#the-week-after-step-0-17-to-23-december-2026) |
 
 The Cache Rule matches `/`, `/collections`, `/join`, `/sitemap.xml` and
 everything under `/collections/` and `/artwork/` on `artazzen.com`, never
@@ -30,6 +33,11 @@ everything under `/collections/` and `/artwork/` on `artazzen.com`, never
 `Cache-Control` header is not cached. **A new public page must be added to the
 rule**, or it will keep going to Railway. Details are in `CLAUDE.md` under
 "Cloudflare cache purge".
+
+The `Content-Signal` header reaches visitors: on 2026-12-24 the home page and
+four cached images checked by hand all carried it. Whether "purge everything"
+was run again after 0.8.0 is not recorded here, so a copy that entered the edge
+before that release may still lack the header until it is purged or expires.
 
 ## Where we started: 7 to 14 December 2026
 
@@ -61,6 +69,105 @@ One bug turned up on the way: artwork pages end in an image extension
 (`/artwork/IMG_0122.jpeg`), so Cloudflare cached that HTML as if it were an
 image, and nothing purged it. PR #315 fixes this.
 
+## The week after step 0: 17 to 23 December 2026
+
+This was the first full week with every part of step 0 live. Cloudflare logged
+27,210 requests in seven UTC days and passed 1,637 of them (6%) to Railway. That
+is about 234 a day, between 125 and 338, or one every 6 minutes where it had
+been one every 32 seconds.
+
+|                                    | 7 to 14 Dec        | 17 to 23 Dec           |
+| ---------------------------------- | ------------------ | ---------------------- |
+| Requests logged by Cloudflare      | about 23,200       | 27,210                 |
+| Reached Railway                    | about 19,000 (82%) | 1,637 (6%)             |
+| Railway requests per day           | about 2,700        | about 234              |
+| Cache hits                         | 1,636 (7%)         | 4,034 (15%)            |
+| Image hit rate, Seattle            | 85%                | 77% (274 of 354)       |
+| Image hit rate, elsewhere          | 44%                | 97% (922 of 955)       |
+| Railway memory, average            | 0.33 GB            | about 72 MiB (0.07 GB) |
+| Railway CPU, average               | under 1% of a core | 0.17% of a core        |
+| Compute a month at Railway's rates | about $3.45        | about $0.75            |
+
+Railway's rates here are $10 for a GB of memory and $20 for a vCPU, each per
+month. The daily memory averages ran from 62.6 to 77.3 MiB. Memory fell in the
+same week that 0.7.0 shipped, so how much of the drop belongs to step 0 is not
+known.
+
+Railway's own HTTP log agrees with Cloudflare: 1,473 requests against 1,419 for
+18 to 23 December, within 4%. Railway keeps that log for seven days, so 17
+December was already incomplete when it was read.
+
+### Where the requests went
+
+| Requests | Share | What happened                                                                  |
+| -------: | ----: | ------------------------------------------------------------------------------ |
+|   18,626 |   68% | Scanner probes, blocked by Cloudflare with a 403                               |
+|    4,034 |   15% | Cache hits: 2,677 pages, 1,196 images, 158 static files, 3 other               |
+|    2,913 |   11% | Answered by Cloudflare itself: 2,533 redirects, 302 under `/cdn-cgi`, 78 other |
+|    1,156 |    4% | Probes the rules miss, sent to Railway, answered 404 or 405                    |
+|      315 |    1% | Fetched from Railway, then cached: 225 pages, 89 images, 1 static file         |
+|      166 |    1% | Admin, uncached on purpose                                                     |
+
+In the baseline week 13,565 scanner probes reached Railway. Now 18,626 are
+answered at the edge and 1,156 get through. The cache-hit share looks small only
+because two thirds of all requests are blocked before the cache is asked. Of
+3,565 requests for pages, 2,677 were cache hits and 359 reached Railway, so 88%
+of those two came from the cache. Before step 0 only artwork pages were cached,
+and by accident.
+
+Seven requests ended in a 520, 522 or 530 at the edge.
+
+### What still reaches Railway
+
+| Requests | Share of the 1,637 | What                                             |
+| -------: | -----------------: | ------------------------------------------------ |
+|    1,156 |                71% | Probes the three rules miss                      |
+|      225 |                14% | Pages fetched because the edge had no fresh copy |
+|      166 |                10% | Admin                                            |
+|       89 |                 5% | First views of an image                          |
+|        1 |           under 1% | A static file                                    |
+
+- **Probes.** These use addresses the rules exempt or names with no telltale
+  ending, and Railway answers each with a 404 or 405. The most frequent were
+  `/admin/config.js` (78), `/admin/env.js` (75), `/core` (63),
+  `/app/etc/local.xml` (52), `/openapi.json` (44), `/favicon.ico` (35),
+  `/.well-known/openid-configuration` (34), `/schema.prisma` (33), `/llms.txt`
+  (32), `/license.txt` (32) and `/env` (32). 153 of the 1,156 are shaped like
+  admin addresses, and 134 are page addresses that do not exist.
+- **Pages.** 157 of the 225 were `/robots.txt`. It is outside the Cache Rule and
+  the app sends it without a `Cache-Control` header, so its lifetime comes from
+  Cloudflare's defaults and not from the page headers: the live response shows
+  `max-age=14400`, 4 hours.
+- **Admin.** Admin pages and previews are never cached, which is correct.
+- **Images.** Each new version of an image is fetched once and then shared with
+  other locations through the upper tier.
+
+### Quiet time at Railway
+
+Cloudflare sent Railway at least one request in 484 of the week's 10,080
+minutes. There were 272 gaps of 10 minutes or more. Together they cover 9,197
+minutes, 91% of the week; the longest ran 149 minutes and the median 25.
+
+If sleep began 10 minutes into each gap, Railway would have been asleep for
+6,477 minutes, 64% of the week, and woken 272 times, about 39 a day. Seven in
+ten requests that reach Railway are scanner probes, so most of those wake-ups
+would probably be for a 404.
+
+This counts incoming requests only. Calls the app makes on its own, such as AI
+retries, also reset Railway's sleep clock and were not measured.
+
+### Settings read back on 2026-12-24
+
+- Smart Tiered Cache is on.
+- Three custom rules are on (see [The scanner rules](#the-scanner-rules)), last
+  changed 2026-12-16. Two of the Free plan's five are unused.
+- One Cache Rule, "Cache public pages (app headers decide)", last changed
+  2026-12-16, as described under [Progress on step 0](#progress-on-step-0).
+- No Worker routes.
+- Pages are sent with `Cache-Control: public, max-age=0, s-maxage=604800`.
+
+No purge on change was exercised as part of this measurement.
+
 ## The steps
 
 Each step ships on its own and makes the next one smaller.
@@ -78,9 +185,9 @@ The estimates are guesses from reading the code, not from a spike.
 ### Step 0: edge rules
 
 Settings in Cloudflare, plus a cache tag and a wider purge in FastAPI. This is
-most of the cache win: Railway traffic should fall from about 2,700 requests a
-day to a few hundred. A deploy or crash on Railway still takes the site down
-once cached copies expire.
+most of the cache win: Railway traffic was expected to fall from about 2,700
+requests a day to a few hundred, and it measured about 234 the week after. A
+deploy or crash on Railway still takes the site down once cached copies expire.
 
 ### Step 1: thin Worker
 
@@ -150,6 +257,13 @@ Step 3 forces two decisions:
 
 Railway sleeps a service after about 10 minutes without outbound traffic.
 
+**What sleep is worth now.** In the week after step 0 the service cost about
+$0.75 a month in compute, down from about $3.45. Sleep can save at most that.
+In the same week, sleep on a 10-minute timer would have covered about 64% of
+the time with about 39 wake-ups a day, counting incoming requests only (see
+[Quiet time at Railway](#quiet-time-at-railway)). The conditions below are
+unchanged.
+
 - **No stray request may reach it.** Every answer is outbound traffic, so
   scanners, public pages and images must all stop at Cloudflare.
 - **Nothing inside may call out on a timer.** Retryable AI failures that leave
@@ -203,7 +317,75 @@ migration. Add SQLite later, when a feature such as search needs queries.
 | D. SQLite that Python can reach | A hosted SQLite such as Turso, or a file copied to the bucket by Litestream       | One more vendor, or a restore on every wake; a Worker cannot query either as cheaply as D1                                                     | Prefer over D1 if the app stays Python |
 | E. Let Cloudflare resize        | Store originals only; Image Transformations makes each size on first request      | Billed per unique size past an allowance; originals must be readable by Cloudflare yet closed to visitors. `TODOS.md` lists it as decision D7  | Cost it before step 2                  |
 | F. All of it on Cloudflare      | Run the Python app as a Python Worker or a container                              | Pillow, AI calls that run for minutes and background intake each need proving inside Worker limits; leaves the upscaler behind                 | Not now                                |
-| G. Do not chase sleep           | The service averages 0.33 GB of memory and under 1% of a CPU, about $3.45 a month | Sleeping saves at most that, so judge steps 2 and 3 by what else they buy: surviving a Railway outage, faster pages, originals not on one disk | Keep in mind throughout                |
+| G. Do not chase sleep           | After step 0: about 72 MiB of memory, 0.17% of a CPU, about $0.75 a month         | Sleeping saves at most that, so judge steps 2 and 3 by what else they buy: surviving a Railway outage, faster pages, originals not on one disk | Keep in mind throughout                |
+
+Idea G's figures were measured in the week after step 0. Before it the service
+averaged 0.33 GB of memory and under 1% of a CPU, about $3.45 a month.
+
+## Proposed next
+
+**These are proposals, not decisions.** They are the three moves on board 06,
+drawn on 2026-12-24. Adam has not answered them, nothing here has been built,
+and nothing has been changed in Cloudflare or Railway. The recommendation above
+stands as written until he does.
+
+| Move                 | Size, as a guess      | What changes                                                        | What it buys                                                        | The catch                                                                  |
+| -------------------- | --------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| A. Close the door    | Minutes               | A fourth custom rule blocks every address that is not a known route | Railway requests fall from about 234 a day to about 126             | Every new public address must go into this rule as well as the Cache Rule  |
+| B. Stay up on stale  | A day, if it holds    | Page headers gain `stale-if-error`                                  | Visitors keep the last good page through a deploy or an outage      | Unproven: it must be shown that Cloudflare honours it beside `s-maxage`    |
+| C. Publish snapshots | Weeks, in four slices | Ideas B and C above, built in four slices                           | The public site no longer needs Railway; originals leave the volume | The only move with new parts to run: a bucket, a Worker and a publish step |
+
+### Move A: close the door
+
+The rule would block every path outside `/`, `/collections`, `/collections/*`,
+`/artwork/*`, `/images/*`, `/static/*`, `/join`, `/sitemap.xml`, `/robots.txt`,
+`/admin`, `/admin/*`, `/cdn-cgi/*`, `/.well-known/*` and `/favicon.ico`.
+
+Replayed on the week of 17 to 23 December, it would have stopped 754 of the
+1,637 requests that reached Railway. All 754 were answered 404. It would have
+blocked no request that was answered below 400, redirects aside. Probes shaped
+like `/admin` addresses would still get through.
+
+It would be the fourth of the Free plan's five custom rules. A public address
+missing from it answers 403, so the list becomes a second place, after the
+Cache Rule, to update for every new public page.
+
+### Move B: stay up on stale
+
+Cloudflare's documentation says it serves a stale copy when the origin returns
+a 5xx or cannot be reached, for as long as the copy stays in cache, unless the
+response sets `stale-if-error=0` or, with Origin Cache Control, carries
+`must-revalidate`, `proxy-revalidate` or `s-maxage`. The pages carry `s-maxage`,
+so today a cached page survives an outage only until its 7 days end.
+
+The proposal is to add `stale-if-error` to the page headers. The documentation
+says `s-maxage` turns the default off; it does not say `stale-if-error` turns it
+back on. That has to be proved before anything is built on it.
+
+### Move C: publish snapshots
+
+This is the existing recommendation, ideas B and C, cut into four slices. Each
+ships on its own, and only the last changes what visitors get.
+
+| Slice                            | What it is                                                                                                  | Needs                   |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------- |
+| 1. Snapshot builder              | FastAPI writes every public page, the list of previews and one catalog to a folder, with a manifest         | No new infrastructure   |
+| 2. Bucket and revocation         | Upload the snapshot to a private R2 bucket, manifest last; on a withdrawal, revoke and purge before success | R2 turned on            |
+| 3. Worker on a test hostname     | Serves manifest keys from the bucket, sends `/admin` to Railway, checks revocations before cache and bucket | A hostname              |
+| 4. Cut over, then move originals | Point `artazzen.com` at the Worker; after that, originals go to the bucket and the volume can be removed    | A decision at each step |
+
+The 1.26 GB on the volume fits inside R2's free allowance of 10 GB-months.
+
+### Waiting for an answer
+
+Board 06 puts three questions to Adam and gives a view on each. The views are
+the board's, not decisions.
+
+| Question                | The board's view                                                                                                      |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Add the allowlist rule? | Yes. It is a production Cloudflare change, so it has not been made                                                    |
+| Is sleep still a goal?  | Drop it: it can save at most about $0.75 a month. Judge moves B and C by uptime and by getting originals off one disk |
+| Move C now, or after B? | Prove B first. If B holds, pages already survive an outage and C is only about originals                              |
 
 ## The scanner rules
 
@@ -233,6 +415,17 @@ with a page.
 - Whether a Railway service with a volume can sleep (test in `staging-dev`).
 - How long this app takes to wake.
 - What Image Transformations would cost (idea E).
+- Whether Cloudflare honours `stale-if-error` beside `s-maxage` (move B depends
+  on it).
+- What the app calls on its own while idle. The quiet-time figures count
+  incoming requests only.
+- How much of the memory drop is step 0 and how much is 0.7.0. Both shipped in
+  the same week.
+- How purge on change behaves in production. No purge was exercised as part of
+  the week's measurement.
+
+The first two stop mattering if sleep is dropped as a goal, which is one of the
+questions under [Proposed next](#proposed-next).
 
 Settled since the boards were drawn: the Free plan allows 5 custom WAF rules, 10
 Cache Rules, and 5 tag purges a minute for the whole account.
@@ -243,3 +436,15 @@ Cloudflare analytics for the zone, 7 to 14 December 2026 (request counts, cache
 status, per-location hit rates) and the week to 15 December (scanner rules);
 response headers from the live site; Cloudflare and Railway documentation;
 Railway's service metrics over seven days.
+
+For the week after step 0: Cloudflare GraphQL analytics for the zone
+(`httpRequestsAdaptiveGroups`, eyeball requests only), one query for each UTC
+day from 17 to 23 December 2026, grouped by cache status, edge and origin
+response status and path, with no day reaching the 10,000-row limit; "reached
+Railway" means the origin returned a status. Railway's HTTP log count for 18 to
+23 December and its memory and CPU metrics for 17 to 23 December, for the
+production deployment of 0.8.0. Zone settings and rules read from the Cloudflare
+API and page headers read from the live site, both on 2026-12-24. Cloudflare's
+documentation on serving stale content
+([Invalidate Cache](https://developers.cloudflare.com/cache/guides/invalidate-cache/)).
+Only aggregate counts are recorded here.
