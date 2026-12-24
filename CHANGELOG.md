@@ -7,6 +7,11 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - `/llms.txt` lists the public catalog for AI agents in the [llms.txt](https://llmstxt.org/) layout: the gallery title, a one-line summary, the collections, every approved artwork with its caption, and an "Optional" section with the gallery, collections and join pages. It is built on each request, so a newly approved work or a new collection appears without a deploy. Pending and hidden works are never listed, and a collection is listed only when its page, or the page of one of its sub-collections, shows approved artwork. Entries link to the canonical page addresses. It is sent with the same cache headers, `pages` cache tag and `Content-Signal` header as the sitemap, so the purge after a catalog change reaches it. Cloudflare caches no `.txt` address except `/robots.txt` by default: until `/llms.txt` is added to the "Cache public pages" Cache Rule, every request for it goes to Railway. ([#263](https://github.com/adamtasteslikegood/ArtazzenDotCom/issues/263))
+- AI agents that send `Accept: text/markdown` now get the gallery, artwork, collection and join pages as Markdown at the same URLs, converted by [md4a](https://pypi.org/project/md4a-fastapi/). Links and image URLs are absolute, page controls are left out, and the `Content-Signal` header is kept. These responses are `no-store`. Before this reaches production, add the Cloudflare Cache Rule "Bypass cache for Markdown" (see "Cloudflare cache purge" in `CLAUDE.md`); until it is on, agents get HTML for any page the edge has cached.
+
+### Fixed
+
+- Gallery and collection links to artwork whose file name has a space or a character such as `#`, `?` or `%` are now percent-encoded. A name with `#`, `?` or `%` used to lead to a missing page.
 
 ## [0.8.0] - 2026-12-16
 

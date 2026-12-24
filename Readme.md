@@ -12,6 +12,7 @@ ArtazzenDotCom is a FastAPI + Jinja2 artwork gallery and curation platform. Imag
 - Per-image JSON sidecars validated against `ImageSidecar.schema.json`; no centralized manifest.
 - `/llms.txt` lists the collections and approved artwork for AI agents ([llmstxt.org](https://llmstxt.org/) layout), built on each request.
 - SEO: canonical URLs, Open Graph + Twitter Card tags, JSON-LD (`VisualArtwork`, `BreadcrumbList`), dynamic sitemap, and robots.txt.
+- Public pages answer `Accept: text/markdown` with a Markdown version for AI agents ([md4a](https://github.com/adamtasteslikegood/md4a-fastapi)).
 - Event-driven intake prepares new artwork without polling the image volume.
 - Optional OpenAI-powered title and description generation with per-field regeneration and preview mode.
 - "Techno-Botanical" design system documented in `DESIGN.md`.
@@ -66,7 +67,7 @@ scripts/                 # Migration, branch status, codegen utilities
 tests/test_main.py       # Pytest suite
 ```
 
-Module layering (no cycles): `config -> sidecars -> media -> ai_metadata -> curation -> watcher -> seo -> security/routes -> factory -> main`.
+Module layering (no cycles): `config -> sidecars -> media -> ai_metadata -> curation -> watcher -> seo -> markdown/security/routes -> factory -> main`.
 
 ## Route Map
 

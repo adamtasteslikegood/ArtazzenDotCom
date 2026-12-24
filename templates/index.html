@@ -13,7 +13,7 @@
             <div class="gallery-grid">
                 {% for artwork in artwork_files %}
                     <div class="artwork-item">
-                        <a href="/artwork/{{ artwork.name }}" title="View details: {{ artwork.title }}">
+                        <a href="/artwork/{{ artwork.name | urlencode }}" title="View details: {{ artwork.title }}">
                             <img src="{{ artwork.thumb_url }}"
                                  alt="{{ artwork.title }}"
                                  loading="lazy"
