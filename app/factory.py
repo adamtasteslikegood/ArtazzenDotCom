@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app import config, curation, markdown, media, sidecars, watcher
+from app import config, curation, media, sidecars, watcher
 from app.routes_admin import router as admin_router
 from app.routes_public import router as public_router
 from app.security import _SecurityHeadersMiddleware
@@ -51,9 +51,6 @@ def create_app() -> FastAPI:
     config.templates.env.globals["static_url"] = media.static_url
     app.mount("/static", media.VersionedStaticFiles(), name="static")
     app.mount(config.IMAGES_URL_PREFIX, media.PublicImageFiles(), name="images")
-    # Added first, so it runs inside the others and their headers also reach
-    # the Markdown responses.
-    markdown.add_markdown(app)
     app.add_middleware(_SecurityHeadersMiddleware)
     app.add_middleware(media.CacheTagMiddleware)
     app.include_router(admin_router)

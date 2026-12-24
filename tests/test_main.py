@@ -7562,7 +7562,6 @@ def test_public_pages_negotiate_markdown(client, tmp_path, monkeypatch):
     _configure_purge(monkeypatch, [])
     monkeypatch.setattr(gallery_app.config, "CONTENT_SIGNAL", "ai-train=no")
     for path in ("/", "/collections", "/collections/flora", "/artwork/a.jpg", "/join"):
-        # Twice: a stored copy would lose the headers on the second request.
         for _ in range(2):
             page = client.get(path, headers=MARKDOWN)
             assert page.status_code == 200, path
@@ -7581,10 +7580,96 @@ def test_public_pages_negotiate_markdown(client, tmp_path, monkeypatch):
         assert html.headers["cache-tag"] == media.PAGES_TAG, path
 
 
-def test_refused_markdown_gets_html(client, tmp_path, monkeypatch):
+def test_refused_markdown_is_the_plain_page(client, tmp_path, monkeypatch):
     _curation_fixture(tmp_path, monkeypatch)
-    page = client.get("/", headers={"Accept": "text/html, text/markdown;q=0"})
-    assert page.headers["content-type"].startswith("text/html")
+    _configure_purge(monkeypatch, [])
+    plain = client.get("/", headers={"Accept": "text/html"})
+    refused = client.get("/", headers={"Accept": "text/html, text/markdown;q=0"})
+    assert refused.text == plain.text
+    assert refused.headers == plain.headers
+    assert refused.headers["cache-tag"] == media.PAGES_TAG
+
+
+def _markdown_links(text):
+    """Destination of each link and image a Markdown reader would see."""
+    from markdown_it import MarkdownIt
+
+    body = text.split("\n---\n", 1)[1]
+    found = []
+    for block in MarkdownIt().parse(body):
+        for token in block.children or []:
+            if token.type == "link_open":
+                found.append(token.attrs["href"])
+            elif token.type == "image":
+                found.append(token.attrs["src"])
+    return found
+
+
+def test_markdown_keeps_metadata_as_text(client, tmp_path, monkeypatch):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    trap = 'Study [ink](https://bad.example/x) ](https://bad.example/y) \\" # <b>'
+    _add_image(
+        root,
+        "a.jpg",
+        title=trap,
+        caption=trap,
+        description=trap,
+        artist=trap,
+        copyright=trap,
+        tags=[trap],
+        collections=["trap"],
+    )
+    gallery_app.curation.upsert_collection(
+        {"id": "trap", "title": trap, "description": trap}
+    )
+    for path, expected in (
+        ("/", "/artwork/a.jpg"),
+        ("/artwork/a.jpg", "/collections/trap"),
+        ("/collections", "/collections/trap"),
+        ("/collections/trap", "/artwork/a.jpg?from=trap"),
+        ("/join", "/artwork/a.jpg"),
+    ):
+        links = _markdown_links(client.get(path, headers=MARKDOWN).text)
+        assert f"http://testserver{expected}" in links, path
+        assert not [link for link in links if "bad.example" in link], path
+
+
+def test_markdown_links_collections_without_a_cover(client, tmp_path, monkeypatch):
+    _make_curation_root(tmp_path, monkeypatch)
+    gallery_app.curation.upsert_collection({"id": "parent", "title": "Parent"})
+    gallery_app.curation.upsert_collection(
+        {"id": "child", "title": "Child", "parent": "parent"}
+    )
+    for path, expected in (
+        ("/collections", "/collections/parent"),
+        ("/collections/parent", "/collections/child"),
+    ):
+        links = _markdown_links(client.get(path, headers=MARKDOWN).text)
+        assert f"http://testserver{expected}" in links, path
+
+
+def test_markdown_is_converted_off_the_event_loop(client, tmp_path, monkeypatch):
+    import asyncio
+
+    from app import markdown
+
+    _curation_fixture(tmp_path, monkeypatch)
+    convert = markdown.from_html
+    on_loop = []
+
+    def spy(*args):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return convert(*args)
+
+    monkeypatch.setattr(markdown, "from_html", spy)
+    paths = ("/", "/collections", "/collections/flora", "/artwork/a.jpg", "/join")
+    for path in paths:
+        assert client.get(path, headers=MARKDOWN).is_success
+    assert on_loop == [False] * len(paths)
 
 
 def test_artwork_markdown_has_content_without_page_controls(

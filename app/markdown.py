@@ -1,8 +1,16 @@
 """Markdown versions of the public pages, negotiated with `Accept` (md4a)."""
 
-from fastapi import FastAPI, Request
-from md4a import MarkdownForAgentsMiddleware
-from starlette.types import Receive, Scope, Send
+import re
+
+from bs4 import BeautifulSoup
+from fastapi import Request
+
+# md4a's middleware converts on the event loop, which would hold up every other
+# request while a large gallery is parsed. These are the functions it uses; they
+# are not public API, so md4a-fastapi stays pinned and the tests cover them.
+from md4a._negotiation import accepts_markdown, html_to_markdown
+
+CONTENT_TYPE = "text/markdown; charset=utf-8"
 
 # Page controls that only help someone looking at the page. The breadcrumb's
 # links stay: they lead from a nested collection to its parent.
@@ -16,41 +24,31 @@ _STRIP_SELECTORS = (
     ".breadcrumb [aria-current]",
 )
 
-
-class _PublicMarkdownMiddleware(MarkdownForAgentsMiddleware):
-    """Leave /admin alone: it is a browser interface, not content."""
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and scope["path"].startswith("/admin"):
-            await self.app(scope, receive, send)
-            return
-        await super().__call__(scope, receive, send)
+_ALT_SPECIALS = re.compile(r"([\\\[\]`*_<>&!])")
 
 
-def add_markdown(app: FastAPI) -> None:
-    """Convert public HTML pages for clients that accept text/markdown."""
-    app.add_middleware(
-        _PublicMarkdownMiddleware,
-        # md4a stores bodies without headers and nothing purges its store, so a
-        # stored page would lose Content-Signal and outlive catalog changes.
-        cache_responses=False,
+def wanted(request: Request) -> bool:
+    """Whether the client accepts text/markdown (`q=0` refuses it)."""
+    return accepts_markdown(request.headers.get("accept", ""))
+
+
+def from_html(html: str, base_url: str) -> str:
+    """Convert a rendered page. CPU-bound: call it from a sync route."""
+    soup = BeautifulSoup(html, "html.parser")
+    # Saved Markdown has no page address to resolve a relative link against.
+    for name in ("href", "src"):
+        for tag in soup.select(f'[{name}^="/"]'):
+            tag[name] = base_url.rstrip("/") + str(tag[name])
+    # `escape_misc` covers page text but not attributes, where a title such as
+    # "Study](https://..." would end the link early.
+    for tag in soup.select("[alt]"):
+        tag["alt"] = _ALT_SPECIALS.sub(r"\\\1", " ".join(str(tag["alt"]).split()))
+    for tag in soup.select("[title]"):
+        tag["title"] = " ".join(str(tag["title"]).split()).replace("\\", "\\\\")
+    return html_to_markdown(
+        str(soup),
         content_selector="body",
         strip_selectors=_STRIP_SELECTORS,
+        escape_misc=True,
         frontmatter=True,
     )
-
-
-def may_get_markdown(request: Request) -> bool:
-    """Whether md4a might convert this response (it also honours `q=0`)."""
-    return "text/markdown" in request.headers.get("accept", "").lower()
-
-
-def absolute_links(html: bytes, base_url: str) -> bytes:
-    """Root-relative `href` and `src` made absolute, so saved Markdown works.
-
-    Jinja escapes quotes in page text, so only real attributes match.
-    """
-    base = base_url.rstrip("/").encode()
-    for name in (b"href", b"src"):
-        html = html.replace(b" " + name + b'="/', b" " + name + b'="' + base + b"/")
-    return html
