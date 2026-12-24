@@ -1,7 +1,9 @@
 # Edge Architecture Roadmap
 
-Status: step 0 is finished and its first week has been measured; nothing after
-it has started. Three next moves are proposed and not yet decided: see
+Status: every part of step 0 is live and its first week has been measured. One
+follow-up is not confirmed: the purge after 0.8.0 (see
+[Progress on step 0](#progress-on-step-0)). Nothing after step 0 has started.
+Three next moves are proposed and not yet decided: see
 [Proposed next](#proposed-next). Last updated 2026-12-24.
 
 This is the repo copy of the boards on the "Architecture roadmap" page of the
@@ -24,7 +26,7 @@ its volume and sleep. The application's internal layers are a separate plan:
 | Cache headers, `Cache-Tag: pages`, purge on changes | In production since 0.7.0 (2026-12-16)                                                                   |
 | Purge everything once after 0.7.0                   | Done 2026-12-16; no preview image cached before the release was left                                     |
 | Cache Rule for public pages                         | On since 2026-12-16; see below                                                                           |
-| AI policy (`Content-Signal`)                        | In production since 0.8.0 (2026-12-16); see below                                                        |
+| AI policy (`Content-Signal`)                        | In production since 0.8.0 (2026-12-16). The purge after it is not confirmed; see below                   |
 | Measure for a week                                  | Done, 17 to 23 December 2026; see [The week after step 0](#the-week-after-step-0-17-to-23-december-2026) |
 
 The Cache Rule matches `/`, `/collections`, `/join`, `/sitemap.xml` and
@@ -34,10 +36,14 @@ everything under `/collections/` and `/artwork/` on `artazzen.com`, never
 rule**, or it will keep going to Railway. Details are in `CLAUDE.md` under
 "Cloudflare cache purge".
 
-The `Content-Signal` header reaches visitors: on 2026-12-24 the home page and
-four cached images checked by hand all carried it. Whether "purge everything"
-was run again after 0.8.0 is not recorded here, so a copy that entered the edge
-before that release may still lack the header until it is purged or expires.
+**Still to confirm: purge everything once after 0.8.0.** `CLAUDE.md` asks for it
+after any change of the `Content-Signal` value, because a copy already at the
+edge keeps its old headers, for up to a year for images. No record of that purge
+was found while this file was updated. A spot check of the live site on
+2026-12-24, separate from the week's measurement, found the header on the home
+page and on four cached images. A sample cannot show that every older copy is
+gone, so run the purge, or confirm that it was run, before treating this row as
+done.
 
 ## Where we started: 7 to 14 December 2026
 
@@ -124,7 +130,7 @@ Seven requests ended in a 520, 522 or 530 at the edge.
 |    1,156 |                71% | Probes the three rules miss                      |
 |      225 |                14% | Pages fetched because the edge had no fresh copy |
 |      166 |                10% | Admin                                            |
-|       89 |                 5% | First views of an image                          |
+|       89 |                 5% | Images fetched from Railway                      |
 |        1 |           under 1% | A static file                                    |
 
 - **Probes.** These use addresses the rules exempt or names with no telltale
@@ -139,19 +145,31 @@ Seven requests ended in a 520, 522 or 530 at the edge.
   `max-age=14400` (4 hours) for client caching. The edge retention time was not
   measured; it cannot be read from that header.
 - **Admin.** Admin pages and previews are never cached, which is correct.
-- **Images.** Each new version of an image is fetched once and then shared with
-  other locations through the upper tier.
+- **Images.** A new version of an image has to be fetched before it can be
+  cached, and the upper tier can then share that copy with other locations. An
+  evicted, expired or purged copy is fetched again, so these are fetches, not a
+  count of new images.
 
 ### Quiet time at Railway
 
+These figures are estimates. They come from Cloudflare's analytics, not from
+Railway's log: the requests that reached Railway, grouped by minute, for all
+seven UTC days. A minute is the finest step. The data is sampled: 36 of the 484
+active minutes had a sample interval above 1, up to 7.9, and they hold 649 of
+the 1,637 requests, so they are the busy minutes. The other 448 had an interval
+of 1. A request dropped by sampling could hide an active minute, so the quiet
+time below is an upper estimate.
+
 Cloudflare sent Railway at least one request in 484 of the week's 10,080
-minutes. There were 272 gaps of 10 minutes or more. Together they cover 9,197
-minutes, 91% of the week; the longest ran 149 minutes and the median 25.
+minutes. There were 272 gaps of 10 minutes or more, counting the quiet spells at
+the start and end of the week. Together they cover 9,197 minutes, 91% of the
+week; the longest ran 149 minutes and the median 25.
 
 If sleep began 10 minutes into each gap, Railway would have been asleep for
-6,477 minutes, 64% of the week, and woken 272 times, about 39 a day. These are
-estimates: the minute-level input and its sampling interval are not documented
-below. The overall probe share does not tell us which requests ended the gaps.
+6,477 minutes, 64% of the week, and woken about 272 times, about 39 a day.
+
+Which request ended each gap was not counted. Probes are 71% of what reaches
+Railway, but that does not show what share of the wake-ups they would cause.
 
 This counts incoming requests only. Calls the app makes on its own, such as AI
 retries, also reset Railway's sleep clock and were not measured.
@@ -259,10 +277,10 @@ Railway sleeps a service after about 10 minutes without outbound traffic.
 
 **What sleep is worth now.** In the week after step 0 the service cost about
 $0.75 a month in compute, down from about $3.45. Sleep can save at most that.
-In the same week, sleep on a 10-minute timer would have covered about 64% of
-the time with about 39 wake-ups a day, counting incoming requests only (see
-[Quiet time at Railway](#quiet-time-at-railway)). The conditions below are
-unchanged.
+In the same week, sleep on a 10-minute timer would have covered an estimated
+64% of the time at most, with about 39 wake-ups a day, counting incoming
+requests only (see [Quiet time at Railway](#quiet-time-at-railway)). The
+conditions below are unchanged.
 
 - **No stray request may reach it.** Every answer is outbound traffic, so
   scanners, public pages and images must all stop at Cloudflare.
@@ -329,11 +347,11 @@ drawn on 2026-12-24. Adam has not answered them, nothing here has been built,
 and nothing has been changed in Cloudflare or Railway. The recommendation above
 stands as written until he does.
 
-| Move                 | Size, as a guess      | What changes                                                        | What it buys                                                        | The catch                                                                  |
-| -------------------- | --------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| A. Close the door    | Minutes               | A fourth custom rule blocks every address that is not a known route | Railway requests fall from about 234 a day to about 126             | Every new public address must go into this rule as well as the Cache Rule  |
-| B. Stay up on stale  | A day, if it holds    | Page headers gain `stale-if-error`                                  | Visitors keep the last good page through a deploy or an outage      | Unproven: it must be shown that Cloudflare honours it beside `s-maxage`    |
-| C. Publish snapshots | Weeks, in four slices | Ideas B and C above, built in four slices                           | The public site no longer needs Railway; originals leave the volume | The only move with new parts to run: a bucket, a Worker and a publish step |
+| Move                 | Size, as a guess      | What changes                                                        | What it buys                                                          | The catch                                                                                                     |
+| -------------------- | --------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| A. Close the door    | Minutes               | A fourth custom rule blocks every address that is not a known route | Railway requests fall from about 234 a day to about 126               | Every new public address must go into this rule as well as the Cache Rule                                     |
+| B. Stay up on stale  | A day, if it holds    | Page headers gain `stale-if-error`                                  | A page the edge still holds outlives its 7 days while Railway is down | Unproven beside `s-maxage`; no help for a page the edge does not hold; must not keep a withdrawn work on view |
+| C. Publish snapshots | Weeks, in four slices | Ideas B and C above, built in four slices                           | The public site no longer needs Railway; originals leave the volume   | The only move with new parts to run: a bucket, a Worker and a publish step                                    |
 
 ### Move A: close the door
 
@@ -362,10 +380,12 @@ The proposal is to add `stale-if-error` to the page headers. The documentation
 says `s-maxage` turns the default off; it does not say `stale-if-error` turns it
 back on. That has to be proved before anything is built on it.
 
-Treat this as warm-cache mitigation, not origin independence. Test an expired,
-previously cached page with Railway unavailable, then repeat with a cold or
-hard-purged URL. Cloudflare cannot serve a stale copy it no longer has, so
-snapshots still address those misses.
+Treat this as warm-cache mitigation, not origin independence. A copy that is
+still fresh is already served without asking Railway, so what move B adds is the
+time after a copy's 7 days. Test an expired, previously cached page with Railway
+unavailable, then repeat with a cold or hard-purged URL. Cloudflare cannot serve
+a stale copy it no longer has, and the app purges every page at startup and
+after each public change, so snapshots still address those misses.
 
 Test withdrawals before enabling any bounded stale window. Warm a detail page,
 its collection and the sitemap, withdraw the work, and verify after a hard purge
@@ -400,7 +420,10 @@ the board's, not decisions.
 | Move C now, or after B? | Prove B first. If B holds, pages already survive an outage and C is only about originals                              |
 
 The last view assumes a copy is still cached. Even if B works, C also keeps
-public pages available after eviction or purge, and on cold cache misses.
+public pages available after eviction or purge, and on cold cache misses, and an
+image the edge does not hold still needs Railway. The answer to that question
+should rest on both origin-down tests under
+[move B](#move-b-stay-up-on-stale), not on a warm page alone.
 
 ## The scanner rules
 
@@ -434,6 +457,11 @@ with a page.
   on it).
 - What the app calls on its own while idle. The quiet-time figures count
   incoming requests only.
+- Which requests would wake Railway. What ended each quiet gap was not counted.
+- How long the edge keeps `/robots.txt`. Only its 4-hour browser lifetime was
+  observed.
+- Whether "purge everything" was run after 0.8.0.
+- Whether a stale window can be kept from showing a withdrawn work (move B).
 - How much of the memory drop is step 0 and how much is 0.7.0. Both shipped in
   the same week.
 - How purge on change behaves in production. No purge was exercised as part of
@@ -456,7 +484,11 @@ For the week after step 0: Cloudflare GraphQL analytics for the zone
 (`httpRequestsAdaptiveGroups`, eyeball requests only), one query for each UTC
 day from 17 to 23 December 2026, grouped by cache status, edge and origin
 response status and path, with no day reaching the 10,000-row limit; "reached
-Railway" means the origin returned a status. Railway's HTTP log count for 18 to
+Railway" means the origin returned a status. For the quiet-time figures, the
+same data for the same seven days, limited to requests that reached Railway and
+grouped by minute with each minute's sample interval, read again on 2026-12-24.
+This data set is sampled, so every count from it is Cloudflare's estimate.
+Railway's HTTP log count for 18 to
 23 December and its memory and CPU metrics for 17 to 23 December, for the
 production deployment of 0.8.0. Zone settings and rules read from the Cloudflare
 API and page headers read from the live site, both on 2026-12-24. Cloudflare's
