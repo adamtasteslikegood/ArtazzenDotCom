@@ -126,7 +126,24 @@ def _markdown_text(value: Any) -> str:
     """Sidecar or registry text as one line that Markdown shows as written."""
     if not isinstance(value, str):
         return ""
-    return _MARKDOWN_SPECIALS.sub(r"\\\g<0>", " ".join(value.split()))
+    # JSON can carry half of a surrogate pair, which cannot be sent as UTF-8.
+    text = value.encode("utf-8", "replace").decode("utf-8")
+    return _MARKDOWN_SPECIALS.sub(r"\\\g<0>", " ".join(text.split()))
+
+
+def _in_utf8(value: Any) -> bool:
+    """Whether `value` is non-empty text that a URL and the response can carry.
+
+    A file name the file system could not decode cannot, nor can a slug holding
+    half of a surrogate pair.
+    """
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _shown_collections(
@@ -136,13 +153,25 @@ def _shown_collections(
 
     A collection counts when its own page shows a work, directly or in one of
     its series, or when a collection beneath it does. Each one is followed by
-    its sub-collections, in the order the collection pages use.
+    its sub-collections, in the order the collection pages use. Registry rows
+    and fields of the wrong type are passed over: one bad row must not make
+    the whole index unavailable.
     """
     by_id = {
         entry["id"]: entry
         for entry in curation.load_collections().get("collections", [])
-        if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"]
+        if isinstance(entry, dict) and _in_utf8(entry.get("id"))
     }
+    position = {slug: index for index, slug in enumerate(by_id)}
+
+    def rank(entry: dict[str, Any]) -> tuple[int, str, int]:
+        order, title = entry.get("order"), entry.get("title")
+        return (
+            order if isinstance(order, int) else 0,
+            title if isinstance(title, str) else "",
+            position[entry["id"]],
+        )
+
     names = {artwork["name"] for artwork in approved_artworks}
     shown: set[str] = set()
     for artwork in approved_artworks:
@@ -173,20 +202,18 @@ def _shown_collections(
         for depth, ancestor in enumerate(chain, 1):
             if ancestor["id"] not in chains:
                 chains[ancestor["id"]] = chain[:depth]
-    return sorted(
-        chains.values(),
-        key=lambda chain: [
-            (entry.get("order", 0), entry.get("title", ""), entry["id"])
-            for entry in chain
-        ],
-    )
+    return sorted(chains.values(), key=lambda chain: [rank(entry) for entry in chain])
 
 
 @router.get("/llms.txt", response_class=PlainTextResponse)
 def llms_txt():
     """Index of the public catalog for AI agents, in the llmstxt.org layout."""
     site = config.SITE_URL.rstrip("/")
-    approved_artworks = sidecars.get_artwork_files(status_filter="approved")
+    approved_artworks = [
+        artwork
+        for artwork in sidecars.get_artwork_files(status_filter="approved")
+        if _in_utf8(artwork.get("name"))
+    ]
 
     def link(title: str, path: str, note: Any = "") -> str:
         """One list entry. `title` is Markdown already; `note` is plain text."""
@@ -204,17 +231,14 @@ def llms_txt():
         )
         for chain in _shown_collections(approved_artworks)
     ]
-    artworks = []
-    for item in approved_artworks:
-        name = item.get("name", "")
-        if isinstance(name, str) and name:
-            artworks.append(
-                link(
-                    _markdown_text(item.get("title")) or _markdown_text(name),
-                    f"/artwork/{quote(name, safe='')}",
-                    item.get("caption"),
-                )
-            )
+    artworks = [
+        link(
+            _markdown_text(artwork.get("title")) or _markdown_text(artwork["name"]),
+            f"/artwork/{quote(artwork['name'], safe='')}",
+            artwork.get("caption"),
+        )
+        for artwork in approved_artworks
+    ]
     # A trailing hash can close an ATX heading instead of appearing as text.
     gallery_title = _markdown_text(config.GALLERY_TITLE).replace("#", r"\#")
     sections = [

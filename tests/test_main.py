@@ -554,6 +554,7 @@ def test_llms_txt_lists_only_collections_that_show_approved_artwork(
         {"id": "child", "title": "Child", "parent": "parent"},
         {"id": "hollow", "title": "Hollow"},
         {"id": "hollow-child", "title": "Hollow Child", "parent": "hollow"},
+        {"id": "shelved", "title": "Shelved"},
     ):
         curation.upsert_collection(entry)
     _add_image(image_root, "direct.jpg", collections=["filled"])
@@ -567,6 +568,16 @@ def test_llms_txt_lists_only_collections_that_show_approved_artwork(
             "title": "Edits",
             "collection": "strips",
             "images": ["strip.jpg"],
+        }
+    )
+
+    # A series counts only through an approved work in it.
+    curation.upsert_series(
+        {
+            "id": "drafts",
+            "title": "Drafts",
+            "collection": "shelved",
+            "images": ["pending.jpg", "hidden.jpg"],
         }
     )
 
@@ -591,6 +602,117 @@ def test_llms_txt_lists_only_collections_that_show_approved_artwork(
     assert fresh in _llms_sections(client)["Collections"]
     _add_image(image_root, "new.jpg", status="hidden", collections=["fresh"])
     assert fresh not in _llms_sections(client)["Collections"]
+
+    # Approving one work of the shelved series lists its collection too.
+    shelved = f"{_LLMS_SITE}/collections/shelved"
+    series = curation.load_series()["series"]
+    assert [s["images"] for s in series if s["id"] == "drafts"] == [
+        ["pending.jpg", "hidden.jpg"]
+    ]
+    _add_image(image_root, "hidden.jpg", collections=["waiting"])
+    assert {shelved, f"{_LLMS_SITE}/collections/waiting"} <= set(
+        _llms_sections(client)["Collections"]
+    )
+
+
+def test_llms_txt_survives_malformed_catalog_data(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    half = "\ud800"  # half of a surrogate pair, as JSON `"\ud800"` decodes
+    _add_image(
+        image_root, "ok.jpg", title="Fine", collections=["good", "nulls", f"bad{half}"]
+    )
+    _add_image(image_root, "half.jpg", title=f"Half {half} pair", caption=half)
+    _add_image(image_root, "waiting.jpg", status="pending", collections=1)
+    _add_image(image_root, "text.jpg", collections="good")
+    curation_dir = image_root / ".curation"
+    curation_dir.mkdir()
+    (curation_dir / "collections.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "collections": [
+                    {"id": "good", "title": "Good", "order": 1},
+                    None,
+                    {"id": 5, "title": "Five"},
+                    {
+                        "id": "nulls",
+                        "title": None,
+                        "order": None,
+                        "parent": ["good"],
+                        "description": 7,
+                    },
+                    {"id": f"bad{half}", "title": "Bad"},
+                ],
+            }
+        )
+    )
+    (curation_dir / "series.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "series": [
+                    None,
+                    {"id": "a", "collection": 3, "images": "ok.jpg"},
+                    {"id": "b", "collection": "good", "images": [None, 4]},
+                ],
+            }
+        )
+    )
+    # A file whose name the file system could not decode, as `os.listdir`
+    # reports it. Such a file cannot be created on every platform.
+    listed = gallery_app.sidecars.get_artwork_files
+    monkeypatch.setattr(
+        gallery_app.sidecars,
+        "get_artwork_files",
+        lambda **kwargs: [
+            *listed(**kwargs),
+            {"name": "raw\udcff.jpg", "title": "Raw", "collections": ["good"]},
+        ],
+    )
+
+    sections = _llms_sections(client)
+    assert sections["Collections"] == {
+        f"{_LLMS_SITE}/collections/nulls": ("nulls", None),
+        f"{_LLMS_SITE}/collections/good": ("Good", None),
+    }
+    assert next(iter(sections["Collections"])).endswith("/nulls")
+    assert sections["Artworks"] == {
+        f"{_LLMS_SITE}/artwork/ok.jpg": ("Fine", None),
+        f"{_LLMS_SITE}/artwork/half.jpg": ("Half ? pair", "?"),
+        f"{_LLMS_SITE}/artwork/text.jpg": ("text.jpg", None),
+    }
+
+
+def test_llms_txt_keeps_registry_order_between_equal_collections(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    slugs = ["zinnia", "aster", "moss"]
+    for slug in slugs:
+        gallery_app.curation.upsert_collection(
+            {"id": slug, "title": "Same", "order": 0}
+        )
+    _add_image(image_root, "one.jpg", collections=slugs)
+
+    listed = [url.rsplit("/", 1)[1] for url in _llms_sections(client)["Collections"]]
+    shown = re.findall(
+        r'href="[^"]*/collections/([a-z]+)"', client.get("/collections").text
+    )
+    assert listed == slugs == list(dict.fromkeys(shown))
+
+
+def test_llms_txt_links_are_rooted_at_site_url(
+    client: TestClient, tmp_path, monkeypatch
+):
+    _curation_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(gallery_app.config, "SITE_URL", "https://gallery.example")
+    text = client.get("/llms.txt").text
+    urls = re.findall(r"\]\(([^)\s]+)\)", text)
+    assert len(urls) == 7  # one collection, three artworks, three optional pages
+    assert all(url.startswith("https://gallery.example/") for url in urls)
+    assert "artazzen.com" not in text
 
 
 def test_llms_txt_leaves_out_a_section_with_nothing_to_list(
@@ -635,7 +757,8 @@ def test_llms_txt_keeps_catalog_text_from_becoming_markup(
     assert sections["Collections"] == {
         f"{_LLMS_SITE}/collections/odd": (r"Odd \]( title", "Two - lines")
     }
-    # The only links are the entries themselves.
+    # The only Markdown links are the entries themselves. A bare URL in a
+    # caption stays as written, and some readers turn it into a link.
     text = client.get("/llms.txt").text
     assert text.count("](") - text.count("\\](") == sum(map(len, sections.values()))
 
