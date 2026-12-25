@@ -134,8 +134,7 @@ def _markdown_text(value: Any) -> str:
 def _in_utf8(value: Any) -> bool:
     """Whether `value` is non-empty text that a URL and the response can carry.
 
-    A file name the file system could not decode cannot, nor can a slug holding
-    half of a surrogate pair.
+    A file name the file system could not decode cannot.
     """
     if not isinstance(value, str) or not value:
         return False
@@ -146,6 +145,19 @@ def _in_utf8(value: Any) -> bool:
     return True
 
 
+def _well_formed(entry: dict[str, Any]) -> bool:
+    """Whether a collection row has the shape its page is rendered from."""
+    return (
+        curation.SLUG_RE.fullmatch(entry["id"]) is not None
+        and isinstance(entry.get("title"), str)
+        and all(
+            isinstance(entry.get(field, ""), str)
+            for field in ("description", "parent", "cover")
+        )
+        and isinstance(entry.get("order", 0), int)
+    )
+
+
 def _shown_collections(
     approved_artworks: list[dict[str, Any]],
 ) -> list[list[dict[str, Any]]]:
@@ -153,24 +165,29 @@ def _shown_collections(
 
     A collection counts when its own page shows a work, directly or in one of
     its series, or when a collection beneath it does. Each one is followed by
-    its sub-collections, in the order the collection pages use. Registry rows
-    and fields of the wrong type are passed over: one bad row must not make
-    the whole index unavailable.
-    """
-    by_id = {
-        entry["id"]: entry
-        for entry in curation.load_collections().get("collections", [])
-        if isinstance(entry, dict) and _in_utf8(entry.get("id"))
-    }
-    position = {slug: index for index, slug in enumerate(by_id)}
+    its sub-collections, in the order the collection pages use.
 
-    def rank(entry: dict[str, Any]) -> tuple[int, str, int]:
-        order, title = entry.get("order"), entry.get("title")
-        return (
-            order if isinstance(order, int) else 0,
-            title if isinstance(title, str) else "",
-            position[entry["id"]],
-        )
+    Only a collection whose page can be rendered is listed. A row that is not
+    shaped as the page needs is left out with its parent, whose page shows it,
+    and the collections beneath it. So is the owner of such a series.
+    Collection pages read every row, so a row that is not an object with a
+    text id leaves all of them out.
+    """
+    entries = curation.load_collections().get("collections", [])
+    all_series = curation.load_series().get("series", [])
+    if not all(
+        isinstance(entry, dict) and isinstance(entry.get("id"), str)
+        for entry in entries
+    ) or not all(isinstance(series, dict) for series in all_series):
+        return []
+    by_id = {entry["id"]: entry for entry in entries}
+    position = {slug: index for index, slug in enumerate(by_id)}
+    broken = {slug for slug, entry in by_id.items() if not _well_formed(entry)}
+    broken |= {
+        by_id[slug]["parent"]
+        for slug in list(broken)
+        if isinstance(by_id[slug].get("parent"), str)
+    }
 
     names = {artwork["name"] for artwork in approved_artworks}
     shown: set[str] = set()
@@ -178,15 +195,15 @@ def _shown_collections(
         memberships = artwork.get("collections")
         if isinstance(memberships, list):
             shown.update(slug for slug in memberships if isinstance(slug, str))
-    for series in curation.load_series().get("series", []):
-        if not isinstance(series, dict):
+    for series in all_series:
+        owner, members = series.get("collection"), series.get("images") or []
+        if not isinstance(owner, str):
             continue
-        owner, members = series.get("collection"), series.get("images")
-        if (
-            isinstance(owner, str)
-            and isinstance(members, list)
-            and any(isinstance(name, str) and name in names for name in members)
+        if not isinstance(members, list) or not all(
+            isinstance(name, str) for name in members
         ):
+            broken.add(owner)
+        elif any(sidecars._sanitize_filename(name) in names for name in members):
             shown.add(owner)
 
     chains: dict[str, list[dict[str, Any]]] = {}
@@ -198,11 +215,19 @@ def _shown_collections(
             entry = by_id[slug]
             chain.append(entry)
             slug = entry.get("parent", "")
+        if seen & broken:
+            continue
         chain.reverse()
         for depth, ancestor in enumerate(chain, 1):
             if ancestor["id"] not in chains:
                 chains[ancestor["id"]] = chain[:depth]
-    return sorted(chains.values(), key=lambda chain: [rank(entry) for entry in chain])
+    return sorted(
+        chains.values(),
+        key=lambda chain: [
+            (entry.get("order", 0), entry["title"], position[entry["id"]])
+            for entry in chain
+        ],
+    )
 
 
 @router.get("/llms.txt", response_class=PlainTextResponse)

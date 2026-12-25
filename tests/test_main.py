@@ -507,6 +507,8 @@ def test_llms_txt_lists_only_approved_artworks(
 
 
 def test_llms_txt_reads_each_sidecar_once(client: TestClient, tmp_path, monkeypatch):
+    # Startup intake reads sidecars too; let it finish before counting.
+    client.portal.call(client.app.state.intake.idle)
     image_root = _make_curation_root(tmp_path, monkeypatch)
     curation = gallery_app.curation
     for slug in ("first", "second", "third"):
@@ -615,51 +617,128 @@ def test_llms_txt_lists_only_collections_that_show_approved_artwork(
     )
 
 
-def test_llms_txt_survives_malformed_catalog_data(
+def _write_registries(image_root, collections, series=()):
+    """Write both registries as given, without the checks `upsert_*` makes."""
+    curation_dir = image_root / ".curation"
+    curation_dir.mkdir(exist_ok=True)
+    (curation_dir / "collections.json").write_text(
+        json.dumps({"version": 1, "collections": list(collections)})
+    )
+    (curation_dir / "series.json").write_text(
+        json.dumps({"version": 1, "series": list(series)})
+    )
+
+
+_GOOD_ROW = {"id": "good", "title": "Good", "order": 1}
+_HALF = "\ud800"  # half of a surrogate pair, as JSON `"\ud800"` decodes
+
+
+@pytest.mark.parametrize(
+    ("row", "series"),
+    [
+        ({"id": "odd", "title": "Odd", "parent": ["good"]}, ()),
+        ({"id": "odd", "title": None, "order": None}, ()),
+        ({"id": "odd", "title": "Odd", "order": "first"}, ()),
+        ({"id": "odd", "title": "Odd", "description": 7}, ()),
+        ({"id": "odd", "title": "Odd", "cover": 7}, ()),
+        ({"id": "Odd One", "title": "Odd"}, ()),
+        ({"id": "..", "title": "Odd"}, ()),
+        ({"id": f"odd{_HALF}", "title": "Odd"}, ()),
+        (
+            {"id": "odd", "title": "Odd"},
+            [{"id": "edits", "title": "Edits", "collection": "odd", "images": 4}],
+        ),
+        (
+            {"id": "odd", "title": "Odd"},
+            [{"id": "e", "title": "E", "collection": "odd", "images": [None]}],
+        ),
+    ],
+    ids=[
+        "parent-list",
+        "null-title-and-order",
+        "text-order",
+        "number-description",
+        "number-cover",
+        "id-not-a-slug",
+        "id-dots",
+        "id-half-surrogate",
+        "series-images-number",
+        "series-images-null-member",
+    ],
+)
+def test_llms_txt_leaves_out_a_collection_its_page_cannot_render(
+    client: TestClient, tmp_path, monkeypatch, row, series
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    slug = row["id"]
+    _add_image(image_root, "in-good.jpg", collections=["good"])
+    _add_image(image_root, "in-odd.jpg", collections=[slug])
+    _add_image(image_root, "in-under.jpg", collections=["under"])
+    _write_registries(
+        image_root,
+        [_GOOD_ROW, row, {"id": "under", "title": "Under", "parent": slug}],
+        series,
+    )
+
+    sections = _llms_sections(client)
+    assert set(sections["Collections"]) == {f"{_LLMS_SITE}/collections/good"}
+    assert client.get("/collections/good").status_code == 200
+    assert len(sections["Artworks"]) == 3
+
+
+def test_llms_txt_leaves_out_the_parent_of_a_malformed_collection(
     client: TestClient, tmp_path, monkeypatch
 ):
     image_root = _make_curation_root(tmp_path, monkeypatch)
-    half = "\ud800"  # half of a surrogate pair, as JSON `"\ud800"` decodes
-    _add_image(
-        image_root, "ok.jpg", title="Fine", collections=["good", "nulls", f"bad{half}"]
+    _add_image(image_root, "one.jpg", collections=["good", "parent"])
+    _write_registries(
+        image_root,
+        [
+            _GOOD_ROW,
+            {"id": "parent", "title": "Parent"},
+            {"id": "first", "title": "First", "parent": "parent", "order": 1},
+            {"id": "second", "title": "Second", "parent": "parent", "order": None},
+        ],
     )
-    _add_image(image_root, "half.jpg", title=f"Half {half} pair", caption=half)
+    # The parent's page sorts its sub-collections, and fails on this pair.
+    with pytest.raises(TypeError):
+        client.get("/collections/parent")
+    listed = _llms_sections(client)["Collections"]
+    assert set(listed) == {f"{_LLMS_SITE}/collections/good"}
+    assert client.get("/collections/good").status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("collections", "series"),
+    [
+        ([_GOOD_ROW, None], ()),
+        ([_GOOD_ROW, {"id": 5, "title": "Five"}], ()),
+        ([_GOOD_ROW, {"id": ["x"], "title": "List"}], ()),
+        ([_GOOD_ROW], [None]),
+    ],
+    ids=["null-row", "number-id", "list-id", "null-series-row"],
+)
+def test_llms_txt_lists_no_collection_when_a_registry_row_is_not_a_record(
+    client: TestClient, tmp_path, monkeypatch, collections, series
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "in-good.jpg", collections=["good"])
+    _write_registries(image_root, collections, series)
+
+    sections = _llms_sections(client)
+    assert list(sections) == ["Artworks", "Optional"]
+    assert set(sections["Artworks"]) == {f"{_LLMS_SITE}/artwork/in-good.jpg"}
+
+
+def test_llms_txt_survives_malformed_sidecar_data(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    gallery_app.curation.upsert_collection({"id": "good", "title": "Good"})
+    _add_image(image_root, "ok.jpg", title="Fine", collections=["good", 3, None])
+    _add_image(image_root, "half.jpg", title=f"Half {_HALF} pair", caption=_HALF)
     _add_image(image_root, "waiting.jpg", status="pending", collections=1)
     _add_image(image_root, "text.jpg", collections="good")
-    curation_dir = image_root / ".curation"
-    curation_dir.mkdir()
-    (curation_dir / "collections.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "collections": [
-                    {"id": "good", "title": "Good", "order": 1},
-                    None,
-                    {"id": 5, "title": "Five"},
-                    {
-                        "id": "nulls",
-                        "title": None,
-                        "order": None,
-                        "parent": ["good"],
-                        "description": 7,
-                    },
-                    {"id": f"bad{half}", "title": "Bad"},
-                ],
-            }
-        )
-    )
-    (curation_dir / "series.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "series": [
-                    None,
-                    {"id": "a", "collection": 3, "images": "ok.jpg"},
-                    {"id": "b", "collection": "good", "images": [None, 4]},
-                ],
-            }
-        )
-    )
     # A file whose name the file system could not decode, as `os.listdir`
     # reports it. Such a file cannot be created on every platform.
     listed = gallery_app.sidecars.get_artwork_files
@@ -673,15 +752,35 @@ def test_llms_txt_survives_malformed_catalog_data(
     )
 
     sections = _llms_sections(client)
-    assert sections["Collections"] == {
-        f"{_LLMS_SITE}/collections/nulls": ("nulls", None),
-        f"{_LLMS_SITE}/collections/good": ("Good", None),
-    }
-    assert next(iter(sections["Collections"])).endswith("/nulls")
+    assert sections["Collections"] == {f"{_LLMS_SITE}/collections/good": ("Good", None)}
     assert sections["Artworks"] == {
         f"{_LLMS_SITE}/artwork/ok.jpg": ("Fine", None),
         f"{_LLMS_SITE}/artwork/half.jpg": ("Half ? pair", "?"),
         f"{_LLMS_SITE}/artwork/text.jpg": ("text.jpg", None),
+    }
+
+
+def test_llms_txt_matches_a_padded_series_member_as_the_page_does(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "a.jpg")
+    _write_registries(
+        image_root,
+        [{"id": "strips", "title": "Strips"}],
+        [
+            {
+                "id": "edits",
+                "title": "Edits",
+                "collection": "strips",
+                "images": [" a.jpg "],
+            }
+        ],
+    )
+    page = client.get("/collections/strips").text
+    assert 'id="series-edits"' in page and "/artwork/ a.jpg " in page
+    assert set(_llms_sections(client)["Collections"]) == {
+        f"{_LLMS_SITE}/collections/strips"
     }
 
 
