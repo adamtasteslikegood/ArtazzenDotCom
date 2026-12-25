@@ -744,6 +744,30 @@ def test_llms_txt_keeps_top_level_collections_beside_a_row_with_an_empty_id(
         assert client.get(url.removeprefix(_LLMS_SITE)).status_code == 200
 
 
+@pytest.mark.parametrize("first_parent", ["a", "b"])
+def test_llms_txt_leaves_out_an_id_that_two_rows_share(
+    client: TestClient, tmp_path, monkeypatch, first_parent
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "one.jpg", collections=["c", "good"])
+    second_parent = "b" if first_parent == "a" else "a"
+    _write_registries(
+        image_root,
+        [
+            {"id": "a", "title": "A"},
+            {"id": "b", "title": "B"},
+            {"id": "c", "title": "C", "parent": first_parent},
+            {"id": "c", "title": "C", "parent": second_parent},
+            _GOOD_ROW,
+        ],
+    )
+    # Both parents show the shared id as a sub-collection, so the index
+    # leaves out all three whichever row comes last.
+    listed = _llms_sections(client)["Collections"]
+    assert set(listed) == {f"{_LLMS_SITE}/collections/good"}
+    assert client.get("/collections/good").status_code == 200
+
+
 @pytest.mark.parametrize(
     ("child_rows", "series"),
     [

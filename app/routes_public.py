@@ -2,6 +2,7 @@
 
 import logging
 import re
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -172,8 +173,8 @@ def _shown_collections(
     its sub-collections, in the order the collection pages use.
 
     Only a collection whose page can be rendered is listed. A row that is not
-    shaped as the page needs is left out with the collections beneath it, and
-    so is the owner of such a series. Its parent's page shows and sorts it, so
+    shaped as the page needs, or that shares its id with another row, is left
+    out with the collections beneath it, and so is the owner of such a series. Its parent's page shows and sorts it, so
     the parent's own entry is left out too, even where that page would still
     render; the parent's other sub-collections stay. Collection pages read
     every row, so a row that is not an object with a text id leaves all of
@@ -190,7 +191,13 @@ def _shown_collections(
     by_id = {entry["id"]: entry for entry in entries if entry["id"]}
     position = {slug: index for index, slug in enumerate(by_id)}
     # Every row counts, also one that a later row with the same id replaces.
-    broken = {entry["id"] for entry in entries if not _well_formed(entry)}
+    # An id is unique by definition, so two rows with one id are malformed.
+    uses = Counter(entry["id"] for entry in entries)
+    broken = {
+        entry["id"]
+        for entry in entries
+        if not _well_formed(entry) or uses[entry["id"]] > 1
+    }
 
     names = {artwork["name"] for artwork in approved_artworks}
     shown: set[str] = set()
