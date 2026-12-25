@@ -721,6 +721,29 @@ def test_llms_txt_lists_rows_the_pages_accept_though_the_schema_does_not(
         assert client.get(f"/collections/{slug}").status_code == 200
 
 
+def test_llms_txt_keeps_top_level_collections_beside_a_row_with_an_empty_id(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "one.jpg", collections=["first", "good", ""])
+    _write_registries(
+        image_root,
+        [
+            {"id": "parent", "title": "Parent"},
+            {"id": "first", "title": "First", "parent": "parent"},
+            {"id": "", "title": "Bad", "parent": "parent"},
+            _GOOD_ROW,
+        ],
+    )
+    listed = _llms_sections(client)["Collections"]
+    assert listed == {
+        f"{_LLMS_SITE}/collections/first": ("Parent / First", None),
+        f"{_LLMS_SITE}/collections/good": ("Good", None),
+    }
+    for url in listed:
+        assert client.get(url.removeprefix(_LLMS_SITE)).status_code == 200
+
+
 @pytest.mark.parametrize(
     ("child_rows", "series"),
     [

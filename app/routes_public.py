@@ -186,7 +186,8 @@ def _shown_collections(
         for entry in entries
     ) or not all(isinstance(series, dict) for series in all_series):
         return []
-    by_id = {entry["id"]: entry for entry in entries}
+    # An empty id names no page, and a top-level row's parent is "".
+    by_id = {entry["id"]: entry for entry in entries if entry["id"]}
     position = {slug: index for index, slug in enumerate(by_id)}
     # Every row counts, also one that a later row with the same id replaces.
     broken = {entry["id"] for entry in entries if not _well_formed(entry)}
