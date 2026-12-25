@@ -146,15 +146,19 @@ def _in_utf8(value: Any) -> bool:
 
 
 def _well_formed(entry: dict[str, Any]) -> bool:
-    """Whether a collection row has the shape its page is rendered from."""
+    """Whether a collection row has the shape its page is rendered from.
+
+    Only what a page would fail on counts: a row that differs from the schema
+    in a way the pages accept, such as `"order": 1.0`, is still listed.
+    """
     return (
         curation.SLUG_RE.fullmatch(entry["id"]) is not None
         and isinstance(entry.get("title"), str)
         and all(
-            isinstance(entry.get(field, ""), str)
+            isinstance(entry.get(field) or "", str)
             for field in ("description", "parent", "cover")
         )
-        and isinstance(entry.get("order", 0), int)
+        and isinstance(entry.get("order", 0), int | float)
     )
 
 
@@ -182,12 +186,8 @@ def _shown_collections(
         return []
     by_id = {entry["id"]: entry for entry in entries}
     position = {slug: index for index, slug in enumerate(by_id)}
-    broken = {slug for slug, entry in by_id.items() if not _well_formed(entry)}
-    broken |= {
-        by_id[slug]["parent"]
-        for slug in list(broken)
-        if isinstance(by_id[slug].get("parent"), str)
-    }
+    # Every row counts, also one that a later row with the same id replaces.
+    broken = {entry["id"] for entry in entries if not _well_formed(entry)}
 
     names = {artwork["name"] for artwork in approved_artworks}
     shown: set[str] = set()
@@ -205,6 +205,11 @@ def _shown_collections(
             broken.add(owner)
         elif any(sidecars._sanitize_filename(name) in names for name in members):
             shown.add(owner)
+    broken |= {
+        entry["parent"]
+        for entry in entries
+        if entry["id"] in broken and isinstance(entry.get("parent"), str)
+    }
 
     chains: dict[str, list[dict[str, Any]]] = {}
     for slug in shown & by_id.keys():

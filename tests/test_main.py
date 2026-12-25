@@ -686,6 +686,65 @@ def test_llms_txt_leaves_out_a_collection_its_page_cannot_render(
     assert len(sections["Artworks"]) == 3
 
 
+def test_llms_txt_lists_rows_the_pages_accept_though_the_schema_does_not(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "one.jpg", collections=["first", "second"])
+    _write_registries(
+        image_root,
+        [
+            {"id": "parent", "title": "Parent", "order": 1.0, "cover": None},
+            {"id": "first", "title": "First", "parent": "parent", "order": 2.0},
+            {
+                "id": "second",
+                "title": "Second",
+                "parent": "parent",
+                "order": 1,
+                "description": None,
+            },
+        ],
+    )
+    listed = [url.rsplit("/", 1)[1] for url in _llms_sections(client)["Collections"]]
+    assert listed == ["parent", "second", "first"]
+    for slug in listed:
+        assert client.get(f"/collections/{slug}").status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("child_rows", "series"),
+    [
+        (
+            [{"id": "child", "title": "Child", "parent": "parent"}],
+            [{"id": "e", "title": "E", "collection": "child", "images": 4}],
+        ),
+        (
+            [
+                {"id": "child", "title": "Child", "parent": "parent", "order": None},
+                {"id": "child", "title": "Child", "parent": "parent", "order": 1},
+            ],
+            (),
+        ),
+    ],
+    ids=["child-series-images-number", "child-id-twice-first-malformed"],
+)
+def test_llms_txt_leaves_out_a_parent_whose_page_fails_on_its_child(
+    client: TestClient, tmp_path, monkeypatch, child_rows, series
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "one.jpg", collections=["good", "parent"])
+    _write_registries(
+        image_root,
+        [_GOOD_ROW, {"id": "parent", "title": "Parent"}, *child_rows],
+        series,
+    )
+    with pytest.raises(TypeError):
+        client.get("/collections/parent")
+    listed = _llms_sections(client)["Collections"]
+    assert set(listed) == {f"{_LLMS_SITE}/collections/good"}
+    assert client.get("/collections/good").status_code == 200
+
+
 def test_llms_txt_leaves_out_the_parent_of_a_malformed_collection(
     client: TestClient, tmp_path, monkeypatch
 ):
