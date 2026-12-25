@@ -637,6 +637,8 @@ _HALF = "\ud800"  # half of a surrogate pair, as JSON `"\ud800"` decodes
     ("row", "series"),
     [
         ({"id": "odd", "title": "Odd", "parent": ["good"]}, ()),
+        ({"id": "odd", "title": "Odd", "parent": []}, ()),
+        ({"id": "odd", "title": "Odd", "parent": {}}, ()),
         ({"id": "odd", "title": None, "order": None}, ()),
         ({"id": "odd", "title": "Odd", "order": "first"}, ()),
         ({"id": "odd", "title": "Odd", "description": 7}, ()),
@@ -655,6 +657,8 @@ _HALF = "\ud800"  # half of a surrogate pair, as JSON `"\ud800"` decodes
     ],
     ids=[
         "parent-list",
+        "parent-empty-list",
+        "parent-empty-object",
         "null-title-and-order",
         "text-order",
         "number-description",
@@ -694,7 +698,13 @@ def test_llms_txt_lists_rows_the_pages_accept_though_the_schema_does_not(
     _write_registries(
         image_root,
         [
-            {"id": "parent", "title": "Parent", "order": 1.0, "cover": None},
+            {
+                "id": "parent",
+                "title": "Parent",
+                "order": 1.0,
+                "cover": None,
+                "parent": None,
+            },
             {"id": "first", "title": "First", "parent": "parent", "order": 2.0},
             {
                 "id": "second",
@@ -749,7 +759,7 @@ def test_llms_txt_leaves_out_the_parent_of_a_malformed_collection(
     client: TestClient, tmp_path, monkeypatch
 ):
     image_root = _make_curation_root(tmp_path, monkeypatch)
-    _add_image(image_root, "one.jpg", collections=["good", "parent"])
+    _add_image(image_root, "one.jpg", collections=["good", "parent", "first", "second"])
     _write_registries(
         image_root,
         [
@@ -762,9 +772,14 @@ def test_llms_txt_leaves_out_the_parent_of_a_malformed_collection(
     # The parent's page sorts its sub-collections, and fails on this pair.
     with pytest.raises(TypeError):
         client.get("/collections/parent")
+    # Its well-formed sub-collection has a page of its own that works.
     listed = _llms_sections(client)["Collections"]
-    assert set(listed) == {f"{_LLMS_SITE}/collections/good"}
-    assert client.get("/collections/good").status_code == 200
+    assert listed == {
+        f"{_LLMS_SITE}/collections/good": ("Good", None),
+        f"{_LLMS_SITE}/collections/first": ("Parent / First", None),
+    }
+    for url in listed:
+        assert client.get(url.removeprefix(_LLMS_SITE)).status_code == 200
 
 
 @pytest.mark.parametrize(

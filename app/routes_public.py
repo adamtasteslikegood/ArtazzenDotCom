@@ -155,7 +155,7 @@ def _well_formed(entry: dict[str, Any]) -> bool:
         curation.SLUG_RE.fullmatch(entry["id"]) is not None
         and isinstance(entry.get("title"), str)
         and all(
-            isinstance(entry.get(field) or "", str)
+            entry.get(field) is None or isinstance(entry[field], str)
             for field in ("description", "parent", "cover")
         )
         and isinstance(entry.get("order", 0), int | float)
@@ -172,10 +172,12 @@ def _shown_collections(
     its sub-collections, in the order the collection pages use.
 
     Only a collection whose page can be rendered is listed. A row that is not
-    shaped as the page needs is left out with its parent, whose page shows it,
-    and the collections beneath it. So is the owner of such a series.
-    Collection pages read every row, so a row that is not an object with a
-    text id leaves all of them out.
+    shaped as the page needs is left out with the collections beneath it, and
+    so is the owner of such a series. Its parent's page shows and sorts it, so
+    the parent's own entry is left out too, even where that page would still
+    render; the parent's other sub-collections stay. Collection pages read
+    every row, so a row that is not an object with a text id leaves all of
+    them out.
     """
     entries = curation.load_collections().get("collections", [])
     all_series = curation.load_series().get("series", [])
@@ -205,7 +207,7 @@ def _shown_collections(
             broken.add(owner)
         elif any(sidecars._sanitize_filename(name) in names for name in members):
             shown.add(owner)
-    broken |= {
+    beside_broken = {
         entry["parent"]
         for entry in entries
         if entry["id"] in broken and isinstance(entry.get("parent"), str)
@@ -224,7 +226,7 @@ def _shown_collections(
             continue
         chain.reverse()
         for depth, ancestor in enumerate(chain, 1):
-            if ancestor["id"] not in chains:
+            if ancestor["id"] not in chains and ancestor["id"] not in beside_broken:
                 chains[ancestor["id"]] = chain[:depth]
     return sorted(
         chains.values(),
