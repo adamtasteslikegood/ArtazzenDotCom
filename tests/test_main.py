@@ -406,6 +406,599 @@ def test_sitemap_lastmod_advances_when_the_listed_image_changes(
     assert rebuilt_lastmod == changed(display) > stale_lastmod
 
 
+# ---------------------------------------------------------------------------
+# /llms.txt
+# ---------------------------------------------------------------------------
+
+_LLMS_SITE = "https://artazzen.com"
+# An entry whose link text and note contain no unescaped Markdown markup.
+_LLMS_ENTRY = re.compile(
+    r"- \[(?P<title>(?:[^\[\]\\`*_~<>]|\\.)+)\]"
+    r"\((?P<url>https://artazzen\.com/[^\s()<>\[\]]*)\)"
+    r"(?:: (?P<note>(?:[^\[\]\\`*_~<>]|\\.)+))?"
+)
+
+
+def _llms_sections(client: TestClient) -> dict[str, dict[str, tuple[str, str | None]]]:
+    """Parse /llms.txt strictly into {H2 heading: {url: (link text, note)}}."""
+    response = client.get("/llms.txt")
+    assert response.status_code == 200
+    text = response.text
+    assert text.endswith("\n") and not text.endswith("\n\n")
+    lines = text[:-1].split("\n")
+    assert lines[0].startswith("# ") and lines[1] == ""
+    assert lines[2].startswith("> ") and lines[3] == ""
+    sections: dict[str, dict[str, tuple[str, str | None]]] = {}
+    current = None
+    for line in lines[4:]:
+        if not line:
+            continue
+        if line.startswith("## "):
+            assert line[3:] not in sections, line
+            current = sections.setdefault(line[3:], {})
+            continue
+        entry = _LLMS_ENTRY.fullmatch(line)
+        assert entry and current is not None, line
+        assert entry["url"] not in current, line
+        current[entry["url"]] = (entry["title"], entry["note"])
+    assert all(sections.values()), "a section without entries"
+    return sections
+
+
+def _sitemap_locations(client: TestClient) -> set[str]:
+    document = ElementTree.fromstring(client.get("/sitemap.xml").content)
+    namespace = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+    return {node.text for node in document.findall("sm:url/sm:loc", namespace)}
+
+
+def test_llms_txt_follows_the_llmstxt_layout(client: TestClient, tmp_path, monkeypatch):
+    _curation_fixture(tmp_path, monkeypatch)
+    response = client.get("/llms.txt")
+    assert response.headers["content-type"] == "text/plain; charset=utf-8"
+    assert response.text.startswith(f"# {gallery_app.config.GALLERY_TITLE}\n\n> ")
+
+    sections = _llms_sections(client)
+    assert list(sections) == ["Collections", "Artworks", "Optional"]
+    assert sections["Collections"] == {
+        f"{_LLMS_SITE}/collections/flora": ("Flora", None)
+    }
+    assert sections["Artworks"] == {
+        f"{_LLMS_SITE}/artwork/a.jpg": ("A", None),
+        f"{_LLMS_SITE}/artwork/b.jpg": ("B", None),
+        f"{_LLMS_SITE}/artwork/c.jpg": ("C", None),
+    }
+    assert set(sections["Optional"]) == {
+        f"{_LLMS_SITE}/",
+        f"{_LLMS_SITE}/collections",
+        f"{_LLMS_SITE}/join",
+    }
+    # Every entry is a page that answers, and one the sitemap lists too.
+    links = {url for entries in sections.values() for url in entries}
+    assert links <= _sitemap_locations(client)
+    for url in links:
+        assert client.get(url.removeprefix(_LLMS_SITE)).status_code == 200, url
+
+
+def test_llms_txt_lists_only_approved_artworks(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "shown.jpg", title="Shown", caption="A short caption")
+    _add_image(image_root, "waiting.jpg", title="Waiting", status="pending")
+    _add_image(image_root, "tucked.jpg", title="Tucked", status="hidden")
+
+    assert _llms_sections(client)["Artworks"] == {
+        f"{_LLMS_SITE}/artwork/shown.jpg": ("Shown", "A short caption")
+    }
+    text = client.get("/llms.txt").text
+    for private in ("waiting.jpg", "Waiting", "tucked.jpg", "Tucked"):
+        assert private not in text
+
+    # Approval and withdrawal show on the next request, with no restart.
+    sidecar_path = image_root / "waiting.json"
+    metadata = json.loads(sidecar_path.read_text())
+    metadata["status"] = "approved"
+    sidecar_path.write_text(json.dumps(metadata))
+    assert f"{_LLMS_SITE}/artwork/waiting.jpg" in _llms_sections(client)["Artworks"]
+
+    metadata["status"] = "hidden"
+    sidecar_path.write_text(json.dumps(metadata))
+    assert "waiting.jpg" not in client.get("/llms.txt").text
+
+
+def test_llms_txt_reads_each_sidecar_once(client: TestClient, tmp_path, monkeypatch):
+    # Startup intake reads sidecars too; let it finish before counting.
+    client.portal.call(client.app.state.intake.idle)
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    curation = gallery_app.curation
+    for slug in ("first", "second", "third"):
+        curation.upsert_collection({"id": slug})
+    _add_image(image_root, "shared.jpg", collections=["first", "second"])
+    _add_image(image_root, "hidden.jpg", status="hidden", collections=["third"])
+
+    read = gallery_app.sidecars._read_sidecar
+    reads = []
+
+    def record_read(path):
+        reads.append(path.name)
+        return read(path)
+
+    monkeypatch.setattr(gallery_app.sidecars, "_read_sidecar", record_read)
+    sections = _llms_sections(client)
+    assert set(sections["Collections"]) == {
+        f"{_LLMS_SITE}/collections/first",
+        f"{_LLMS_SITE}/collections/second",
+    }
+    assert sorted(reads) == ["hidden.json", "shared.json"]
+
+
+def test_llms_txt_preserves_trailing_hash_in_heading(client: TestClient, monkeypatch):
+    from markdown_it import MarkdownIt
+
+    monkeypatch.setattr(gallery_app.config, "GALLERY_TITLE", "Studio #")
+    response = client.get("/llms.txt")
+    assert MarkdownIt("commonmark").render(response.text).splitlines()[0] == (
+        "<h1>Studio #</h1>"
+    )
+
+
+def test_llms_txt_lists_only_collections_that_show_approved_artwork(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    curation = gallery_app.curation
+    for entry in (
+        {"id": "filled", "title": "Filled", "description": "Direct\nmembers"},
+        {"id": "empty", "title": "Empty"},
+        {"id": "waiting", "title": "Waiting"},
+        {"id": "strips", "title": "Strips"},
+        {"id": "parent", "title": "Parent", "order": 1},
+        {"id": "child", "title": "Child", "parent": "parent"},
+        {"id": "hollow", "title": "Hollow"},
+        {"id": "hollow-child", "title": "Hollow Child", "parent": "hollow"},
+        {"id": "shelved", "title": "Shelved"},
+    ):
+        curation.upsert_collection(entry)
+    _add_image(image_root, "direct.jpg", collections=["filled"])
+    _add_image(image_root, "pending.jpg", status="pending", collections=["waiting"])
+    _add_image(image_root, "hidden.jpg", status="hidden", collections=["waiting"])
+    _add_image(image_root, "nested.jpg", collections=["child"])
+    _add_image(image_root, "strip.jpg")
+    curation.upsert_series(
+        {
+            "id": "edits",
+            "title": "Edits",
+            "collection": "strips",
+            "images": ["strip.jpg"],
+        }
+    )
+
+    # A series counts only through an approved work in it.
+    curation.upsert_series(
+        {
+            "id": "drafts",
+            "title": "Drafts",
+            "collection": "shelved",
+            "images": ["pending.jpg", "hidden.jpg"],
+        }
+    )
+
+    listed = _llms_sections(client)["Collections"]
+    assert listed == {
+        f"{_LLMS_SITE}/collections/filled": ("Filled", "Direct members"),
+        f"{_LLMS_SITE}/collections/strips": ("Strips", None),
+        f"{_LLMS_SITE}/collections/parent": ("Parent", None),
+        f"{_LLMS_SITE}/collections/child": ("Parent / Child", None),
+    }
+    # A sub-collection follows its parent.
+    order = [url.rsplit("/", 1)[1] for url in listed]
+    assert order.index("child") == order.index("parent") + 1
+    assert set(listed) <= _sitemap_locations(client)
+
+    # A new collection appears once it shows an approved work, and leaves
+    # again when that work is withdrawn.
+    fresh = f"{_LLMS_SITE}/collections/fresh"
+    curation.upsert_collection({"id": "fresh", "title": "Fresh"})
+    assert fresh not in _llms_sections(client)["Collections"]
+    _add_image(image_root, "new.jpg", collections=["fresh"])
+    assert fresh in _llms_sections(client)["Collections"]
+    _add_image(image_root, "new.jpg", status="hidden", collections=["fresh"])
+    assert fresh not in _llms_sections(client)["Collections"]
+
+    # Approving one work of the shelved series lists its collection too.
+    shelved = f"{_LLMS_SITE}/collections/shelved"
+    series = curation.load_series()["series"]
+    assert [s["images"] for s in series if s["id"] == "drafts"] == [
+        ["pending.jpg", "hidden.jpg"]
+    ]
+    _add_image(image_root, "hidden.jpg", collections=["waiting"])
+    assert {shelved, f"{_LLMS_SITE}/collections/waiting"} <= set(
+        _llms_sections(client)["Collections"]
+    )
+
+
+def _write_registries(image_root, collections, series=()):
+    """Write both registries as given, without the checks `upsert_*` makes."""
+    curation_dir = image_root / ".curation"
+    curation_dir.mkdir(exist_ok=True)
+    (curation_dir / "collections.json").write_text(
+        json.dumps({"version": 1, "collections": list(collections)})
+    )
+    (curation_dir / "series.json").write_text(
+        json.dumps({"version": 1, "series": list(series)})
+    )
+
+
+_GOOD_ROW = {"id": "good", "title": "Good", "order": 1}
+_HALF = "\ud800"  # half of a surrogate pair, as JSON `"\ud800"` decodes
+
+
+@pytest.mark.parametrize(
+    ("row", "series"),
+    [
+        ({"id": "odd", "title": "Odd", "parent": ["good"]}, ()),
+        ({"id": "odd", "title": "Odd", "parent": []}, ()),
+        ({"id": "odd", "title": "Odd", "parent": {}}, ()),
+        ({"id": "odd", "title": None, "order": None}, ()),
+        ({"id": "odd", "title": "Odd", "order": "first"}, ()),
+        ({"id": "odd", "title": "Odd", "description": 7}, ()),
+        ({"id": "odd", "title": "Odd", "cover": 7}, ()),
+        ({"id": "Odd One", "title": "Odd"}, ()),
+        ({"id": "..", "title": "Odd"}, ()),
+        ({"id": f"odd{_HALF}", "title": "Odd"}, ()),
+        (
+            {"id": "odd", "title": "Odd"},
+            [{"id": "edits", "title": "Edits", "collection": "odd", "images": 4}],
+        ),
+        (
+            {"id": "odd", "title": "Odd"},
+            [{"id": "e", "title": "E", "collection": "odd", "images": [None]}],
+        ),
+    ],
+    ids=[
+        "parent-list",
+        "parent-empty-list",
+        "parent-empty-object",
+        "null-title-and-order",
+        "text-order",
+        "number-description",
+        "number-cover",
+        "id-not-a-slug",
+        "id-dots",
+        "id-half-surrogate",
+        "series-images-number",
+        "series-images-null-member",
+    ],
+)
+def test_llms_txt_leaves_out_a_collection_its_page_cannot_render(
+    client: TestClient, tmp_path, monkeypatch, row, series
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    slug = row["id"]
+    _add_image(image_root, "in-good.jpg", collections=["good"])
+    _add_image(image_root, "in-odd.jpg", collections=[slug])
+    _add_image(image_root, "in-under.jpg", collections=["under"])
+    _write_registries(
+        image_root,
+        [_GOOD_ROW, row, {"id": "under", "title": "Under", "parent": slug}],
+        series,
+    )
+
+    sections = _llms_sections(client)
+    assert set(sections["Collections"]) == {f"{_LLMS_SITE}/collections/good"}
+    assert client.get("/collections/good").status_code == 200
+    assert len(sections["Artworks"]) == 3
+
+
+def test_llms_txt_lists_rows_the_pages_accept_though_the_schema_does_not(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "one.jpg", collections=["first", "second"])
+    _write_registries(
+        image_root,
+        [
+            {
+                "id": "parent",
+                "title": "Parent",
+                "order": 1.0,
+                "cover": None,
+                "parent": None,
+            },
+            {"id": "first", "title": "First", "parent": "parent", "order": 2.0},
+            {
+                "id": "second",
+                "title": "Second",
+                "parent": "parent",
+                "order": 1,
+                "description": None,
+            },
+        ],
+    )
+    listed = [url.rsplit("/", 1)[1] for url in _llms_sections(client)["Collections"]]
+    assert listed == ["parent", "second", "first"]
+    for slug in listed:
+        assert client.get(f"/collections/{slug}").status_code == 200
+
+
+def test_llms_txt_keeps_top_level_collections_beside_a_row_with_an_empty_id(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "one.jpg", collections=["first", "good", ""])
+    _write_registries(
+        image_root,
+        [
+            {"id": "parent", "title": "Parent"},
+            {"id": "first", "title": "First", "parent": "parent"},
+            {"id": "", "title": "Bad", "parent": "parent"},
+            _GOOD_ROW,
+        ],
+    )
+    listed = _llms_sections(client)["Collections"]
+    assert listed == {
+        f"{_LLMS_SITE}/collections/first": ("Parent / First", None),
+        f"{_LLMS_SITE}/collections/good": ("Good", None),
+    }
+    for url in listed:
+        assert client.get(url.removeprefix(_LLMS_SITE)).status_code == 200
+
+
+@pytest.mark.parametrize("first_parent", ["a", "b"])
+def test_llms_txt_leaves_out_an_id_that_two_rows_share(
+    client: TestClient, tmp_path, monkeypatch, first_parent
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "one.jpg", collections=["c", "good"])
+    second_parent = "b" if first_parent == "a" else "a"
+    _write_registries(
+        image_root,
+        [
+            {"id": "a", "title": "A"},
+            {"id": "b", "title": "B"},
+            {"id": "c", "title": "C", "parent": first_parent},
+            {"id": "c", "title": "C", "parent": second_parent},
+            _GOOD_ROW,
+        ],
+    )
+    # Both parents show the shared id as a sub-collection, so the index
+    # leaves out all three whichever row comes last.
+    listed = _llms_sections(client)["Collections"]
+    assert set(listed) == {f"{_LLMS_SITE}/collections/good"}
+    assert client.get("/collections/good").status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("child_rows", "series"),
+    [
+        (
+            [{"id": "child", "title": "Child", "parent": "parent"}],
+            [{"id": "e", "title": "E", "collection": "child", "images": 4}],
+        ),
+        (
+            [
+                {"id": "child", "title": "Child", "parent": "parent", "order": None},
+                {"id": "child", "title": "Child", "parent": "parent", "order": 1},
+            ],
+            (),
+        ),
+    ],
+    ids=["child-series-images-number", "child-id-twice-first-malformed"],
+)
+def test_llms_txt_leaves_out_a_parent_whose_page_fails_on_its_child(
+    client: TestClient, tmp_path, monkeypatch, child_rows, series
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "one.jpg", collections=["good", "parent"])
+    _write_registries(
+        image_root,
+        [_GOOD_ROW, {"id": "parent", "title": "Parent"}, *child_rows],
+        series,
+    )
+    with pytest.raises(TypeError):
+        client.get("/collections/parent")
+    listed = _llms_sections(client)["Collections"]
+    assert set(listed) == {f"{_LLMS_SITE}/collections/good"}
+    assert client.get("/collections/good").status_code == 200
+
+
+def test_llms_txt_leaves_out_the_parent_of_a_malformed_collection(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "one.jpg", collections=["good", "parent", "first", "second"])
+    _write_registries(
+        image_root,
+        [
+            _GOOD_ROW,
+            {"id": "parent", "title": "Parent"},
+            {"id": "first", "title": "First", "parent": "parent", "order": 1},
+            {"id": "second", "title": "Second", "parent": "parent", "order": None},
+        ],
+    )
+    # The parent's page sorts its sub-collections, and fails on this pair.
+    with pytest.raises(TypeError):
+        client.get("/collections/parent")
+    # Its well-formed sub-collection has a page of its own that works.
+    listed = _llms_sections(client)["Collections"]
+    assert listed == {
+        f"{_LLMS_SITE}/collections/good": ("Good", None),
+        f"{_LLMS_SITE}/collections/first": ("Parent / First", None),
+    }
+    for url in listed:
+        assert client.get(url.removeprefix(_LLMS_SITE)).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("collections", "series"),
+    [
+        ([_GOOD_ROW, None], ()),
+        ([_GOOD_ROW, {"id": 5, "title": "Five"}], ()),
+        ([_GOOD_ROW, {"id": ["x"], "title": "List"}], ()),
+        ([_GOOD_ROW], [None]),
+    ],
+    ids=["null-row", "number-id", "list-id", "null-series-row"],
+)
+def test_llms_txt_lists_no_collection_when_a_registry_row_is_not_a_record(
+    client: TestClient, tmp_path, monkeypatch, collections, series
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "in-good.jpg", collections=["good"])
+    _write_registries(image_root, collections, series)
+
+    sections = _llms_sections(client)
+    assert list(sections) == ["Artworks", "Optional"]
+    assert set(sections["Artworks"]) == {f"{_LLMS_SITE}/artwork/in-good.jpg"}
+
+
+def test_llms_txt_survives_malformed_sidecar_data(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    gallery_app.curation.upsert_collection({"id": "good", "title": "Good"})
+    _add_image(image_root, "ok.jpg", title="Fine", collections=["good", 3, None])
+    _add_image(image_root, "half.jpg", title=f"Half {_HALF} pair", caption=_HALF)
+    _add_image(image_root, "waiting.jpg", status="pending", collections=1)
+    _add_image(image_root, "text.jpg", collections="good")
+    # A file whose name the file system could not decode, as `os.listdir`
+    # reports it. Such a file cannot be created on every platform.
+    listed = gallery_app.sidecars.get_artwork_files
+    monkeypatch.setattr(
+        gallery_app.sidecars,
+        "get_artwork_files",
+        lambda **kwargs: [
+            *listed(**kwargs),
+            {"name": "raw\udcff.jpg", "title": "Raw", "collections": ["good"]},
+        ],
+    )
+
+    sections = _llms_sections(client)
+    assert sections["Collections"] == {f"{_LLMS_SITE}/collections/good": ("Good", None)}
+    assert sections["Artworks"] == {
+        f"{_LLMS_SITE}/artwork/ok.jpg": ("Fine", None),
+        f"{_LLMS_SITE}/artwork/half.jpg": ("Half ? pair", "?"),
+        f"{_LLMS_SITE}/artwork/text.jpg": ("text.jpg", None),
+    }
+
+
+def test_llms_txt_matches_a_padded_series_member_as_the_page_does(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "a.jpg")
+    _write_registries(
+        image_root,
+        [{"id": "strips", "title": "Strips"}],
+        [
+            {
+                "id": "edits",
+                "title": "Edits",
+                "collection": "strips",
+                "images": [" a.jpg "],
+            }
+        ],
+    )
+    page = client.get("/collections/strips").text
+    assert 'id="series-edits"' in page and "/artwork/ a.jpg " in page
+    assert set(_llms_sections(client)["Collections"]) == {
+        f"{_LLMS_SITE}/collections/strips"
+    }
+
+
+def test_llms_txt_keeps_registry_order_between_equal_collections(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    slugs = ["zinnia", "aster", "moss"]
+    for slug in slugs:
+        gallery_app.curation.upsert_collection(
+            {"id": slug, "title": "Same", "order": 0}
+        )
+    _add_image(image_root, "one.jpg", collections=slugs)
+
+    listed = [url.rsplit("/", 1)[1] for url in _llms_sections(client)["Collections"]]
+    shown = re.findall(
+        r'href="[^"]*/collections/([a-z]+)"', client.get("/collections").text
+    )
+    assert listed == slugs == list(dict.fromkeys(shown))
+
+
+def test_llms_txt_links_are_rooted_at_site_url(
+    client: TestClient, tmp_path, monkeypatch
+):
+    _curation_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(gallery_app.config, "SITE_URL", "https://gallery.example")
+    text = client.get("/llms.txt").text
+    urls = re.findall(r"\]\(([^)\s]+)\)", text)
+    assert len(urls) == 7  # one collection, three artworks, three optional pages
+    assert all(url.startswith("https://gallery.example/") for url in urls)
+    assert "artazzen.com" not in text
+
+
+def test_llms_txt_leaves_out_a_section_with_nothing_to_list(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    gallery_app.curation.upsert_collection({"id": "empty", "title": "Empty"})
+    assert list(_llms_sections(client)) == ["Optional"]
+
+    _add_image(image_root, "only.jpg")
+    assert list(_llms_sections(client)) == ["Artworks", "Optional"]
+
+
+def test_llms_txt_keeps_catalog_text_from_becoming_markup(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(
+        image_root,
+        "a b#(1)&[x].jpg",
+        title="[ink](https://example.com/notes) *study* \\ no_1",
+        caption="First line\n## Not a heading\n> <b>R&amp;D</b> & `code` ~~gone~~",
+        collections=["odd"],
+    )
+    _add_image(image_root, "untitled.jpg", title="")
+    gallery_app.curation.upsert_collection(
+        {"id": "odd", "title": "Odd ]( title", "description": "Two\n\n- lines"}
+    )
+
+    sections = _llms_sections(client)
+    page = f"{_LLMS_SITE}/artwork/a%20b%23%281%29%26%5Bx%5D.jpg"
+    assert sections["Artworks"][page] == (
+        r"\[ink\](https://example.com/notes) \*study\* \\ no\_1",
+        r"First line ## Not a heading \> \<b\>R\&amp;D\</b\> & \`code\` \~\~gone\~\~",
+    )
+    assert client.get(page.removeprefix(_LLMS_SITE)).status_code == 200
+    # Without a title the file name stands in, so the link is never empty.
+    assert sections["Artworks"][f"{_LLMS_SITE}/artwork/untitled.jpg"] == (
+        "untitled.jpg",
+        None,
+    )
+    assert sections["Collections"] == {
+        f"{_LLMS_SITE}/collections/odd": (r"Odd \]( title", "Two - lines")
+    }
+    # The only Markdown links are the entries themselves. A bare URL in a
+    # caption stays as written, and some readers turn it into a link.
+    text = client.get("/llms.txt").text
+    assert text.count("](") - text.count("\\](") == sum(map(len, sections.values()))
+
+
+def test_llms_txt_carries_the_page_cache_headers_and_content_signal(
+    client: TestClient, tmp_path, monkeypatch
+):
+    _curation_fixture(tmp_path, monkeypatch)
+    signal = "search=yes, ai-input=yes, ai-train=no, use=reference"
+    monkeypatch.setattr(gallery_app.config, "CONTENT_SIGNAL", signal)
+    monkeypatch.setattr(gallery_app.config, "CLOUDFLARE_API_TOKEN", "")
+    response = client.get("/llms.txt")
+    assert response.headers["cache-control"] == "public, max-age=0, s-maxage=300"
+    assert response.headers["cache-tag"] == media.PAGES_TAG
+    assert response.headers["content-signal"] == signal
+
+    monkeypatch.setattr(gallery_app.config, "CONTENT_SIGNAL", "")
+    assert "content-signal" not in client.get("/llms.txt").headers
+
+
 def test_canonical_tag_on_public_pages(client: TestClient):
     response = client.get("/")
     assert response.status_code == 200
@@ -5474,6 +6067,7 @@ def test_public_pages_are_edge_cacheable_under_one_tag(client, tmp_path, monkeyp
         "/artwork/a.jpg?from=flora",
         "/join",
         "/sitemap.xml",
+        "/llms.txt",
     ):
         response = client.get(path)
         assert response.status_code == 200, path
@@ -5483,7 +6077,7 @@ def test_public_pages_are_edge_cacheable_under_one_tag(client, tmp_path, monkeyp
         assert response.headers["cache-tag"] == media.PAGES_TAG, path
 
 
-@pytest.mark.parametrize("path", ["/", "/sitemap.xml"])
+@pytest.mark.parametrize("path", ["/", "/sitemap.xml", "/llms.txt"])
 def test_render_spanning_both_purges_is_not_cacheable(
     authed_client, tmp_path, monkeypatch, path
 ):
@@ -5622,6 +6216,7 @@ def test_read_only_requests_do_not_purge_public_pages(
         client.get("/"),
         client.get("/artwork/a.jpg"),
         client.get("/sitemap.xml"),
+        client.get("/llms.txt"),
         authed_client.get("/admin"),
         authed_client.get("/admin/api/collections"),
     ):

@@ -1,6 +1,8 @@
 """Public gallery routes."""
 
 import logging
+import re
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -114,6 +116,190 @@ def sitemap_xml():
     return Response(
         content=xml, media_type="application/xml", headers=media.page_headers()
     )
+
+
+# Characters that would turn catalog text into Markdown markup, and `&` only
+# where it starts a character reference.
+_MARKDOWN_SPECIALS = re.compile(r"[\\`*_~\[\]<>]|&(?=#?\w+;)")
+
+
+def _markdown_text(value: Any) -> str:
+    """Sidecar or registry text as one line that Markdown shows as written."""
+    if not isinstance(value, str):
+        return ""
+    # JSON can carry half of a surrogate pair, which cannot be sent as UTF-8.
+    text = value.encode("utf-8", "replace").decode("utf-8")
+    return _MARKDOWN_SPECIALS.sub(r"\\\g<0>", " ".join(text.split()))
+
+
+def _in_utf8(value: Any) -> bool:
+    """Whether `value` is non-empty text that a URL and the response can carry.
+
+    A file name the file system could not decode cannot.
+    """
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _well_formed(entry: dict[str, Any]) -> bool:
+    """Whether a collection row has the shape its page is rendered from.
+
+    Only what a page would fail on counts: a row that differs from the schema
+    in a way the pages accept, such as `"order": 1.0`, is still listed.
+    """
+    return (
+        curation.SLUG_RE.fullmatch(entry["id"]) is not None
+        and isinstance(entry.get("title"), str)
+        and all(
+            entry.get(field) is None or isinstance(entry[field], str)
+            for field in ("description", "parent", "cover")
+        )
+        and isinstance(entry.get("order", 0), int | float)
+    )
+
+
+def _shown_collections(
+    approved_artworks: list[dict[str, Any]],
+) -> list[list[dict[str, Any]]]:
+    """Parent chains (root first) of the collections that show approved artwork.
+
+    A collection counts when its own page shows a work, directly or in one of
+    its series, or when a collection beneath it does. Each one is followed by
+    its sub-collections, in the order the collection pages use.
+
+    Only a collection whose page can be rendered is listed. A row that is not
+    shaped as the page needs, or that shares its id with another row, is left
+    out with the collections beneath it, and so is the owner of such a series. Its parent's page shows and sorts it, so
+    the parent's own entry is left out too, even where that page would still
+    render; the parent's other sub-collections stay. Collection pages read
+    every row, so a row that is not an object with a text id leaves all of
+    them out.
+    """
+    entries = curation.load_collections().get("collections", [])
+    all_series = curation.load_series().get("series", [])
+    if not all(
+        isinstance(entry, dict) and isinstance(entry.get("id"), str)
+        for entry in entries
+    ) or not all(isinstance(series, dict) for series in all_series):
+        return []
+    # An empty id names no page, and a top-level row's parent is "".
+    by_id = {entry["id"]: entry for entry in entries if entry["id"]}
+    position = {slug: index for index, slug in enumerate(by_id)}
+    # Every row counts, also one that a later row with the same id replaces.
+    # An id is unique by definition, so two rows with one id are malformed.
+    uses = Counter(entry["id"] for entry in entries)
+    broken = {
+        entry["id"]
+        for entry in entries
+        if not _well_formed(entry) or uses[entry["id"]] > 1
+    }
+
+    names = {artwork["name"] for artwork in approved_artworks}
+    shown: set[str] = set()
+    for artwork in approved_artworks:
+        memberships = artwork.get("collections")
+        if isinstance(memberships, list):
+            shown.update(slug for slug in memberships if isinstance(slug, str))
+    for series in all_series:
+        owner, members = series.get("collection"), series.get("images") or []
+        if not isinstance(owner, str):
+            continue
+        if not isinstance(members, list) or not all(
+            isinstance(name, str) for name in members
+        ):
+            broken.add(owner)
+        elif any(sidecars._sanitize_filename(name) in names for name in members):
+            shown.add(owner)
+    beside_broken = {
+        entry["parent"]
+        for entry in entries
+        if entry["id"] in broken and isinstance(entry.get("parent"), str)
+    }
+
+    chains: dict[str, list[dict[str, Any]]] = {}
+    for slug in shown & by_id.keys():
+        chain: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        while isinstance(slug, str) and slug in by_id and slug not in seen:
+            seen.add(slug)
+            entry = by_id[slug]
+            chain.append(entry)
+            slug = entry.get("parent", "")
+        if seen & broken:
+            continue
+        chain.reverse()
+        for depth, ancestor in enumerate(chain, 1):
+            if ancestor["id"] not in chains and ancestor["id"] not in beside_broken:
+                chains[ancestor["id"]] = chain[:depth]
+    return sorted(
+        chains.values(),
+        key=lambda chain: [
+            (entry.get("order", 0), entry["title"], position[entry["id"]])
+            for entry in chain
+        ],
+    )
+
+
+@router.get("/llms.txt", response_class=PlainTextResponse)
+def llms_txt():
+    """Index of the public catalog for AI agents, in the llmstxt.org layout."""
+    site = config.SITE_URL.rstrip("/")
+    approved_artworks = [
+        artwork
+        for artwork in sidecars.get_artwork_files(status_filter="approved")
+        if _in_utf8(artwork.get("name"))
+    ]
+
+    def link(title: str, path: str, note: Any = "") -> str:
+        """One list entry. `title` is Markdown already; `note` is plain text."""
+        note = _markdown_text(note)
+        return f"- [{title}]({site}{path})" + (f": {note}" if note else "")
+
+    collections = [
+        link(
+            " / ".join(
+                _markdown_text(entry.get("title")) or _markdown_text(entry["id"])
+                for entry in chain
+            ),
+            f"/collections/{quote(chain[-1]['id'], safe='')}",
+            chain[-1].get("description"),
+        )
+        for chain in _shown_collections(approved_artworks)
+    ]
+    artworks = [
+        link(
+            _markdown_text(artwork.get("title")) or _markdown_text(artwork["name"]),
+            f"/artwork/{quote(artwork['name'], safe='')}",
+            artwork.get("caption"),
+        )
+        for artwork in approved_artworks
+    ]
+    # A trailing hash can close an ATX heading instead of appearing as text.
+    gallery_title = _markdown_text(config.GALLERY_TITLE).replace("#", r"\#")
+    sections = [
+        f"# {gallery_title}",
+        "> Curated artwork, with a page for each collection and each work.",
+        *(["## Collections", "\n".join(collections)] if collections else []),
+        *(["## Artworks", "\n".join(artworks)] if artworks else []),
+        "## Optional",
+        "\n".join(
+            [
+                link("Gallery", "/", "Every artwork on one page"),
+                link("Collections", "/collections", "The top-level collections"),
+                link(
+                    "Join the Collective",
+                    "/join",
+                    "Membership and ways to support the gallery",
+                ),
+            ]
+        ),
+    ]
+    return PlainTextResponse("\n\n".join(sections) + "\n", headers=media.page_headers())
 
 
 def _artwork_paths(name: str) -> list[Path]:
