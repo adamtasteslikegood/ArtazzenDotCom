@@ -129,27 +129,50 @@ def _markdown_text(value: Any) -> str:
     return _MARKDOWN_SPECIALS.sub(r"\\\g<0>", " ".join(value.split()))
 
 
-def _shown_collections() -> list[list[dict[str, Any]]]:
+def _shown_collections(
+    approved_artworks: list[dict[str, Any]],
+) -> list[list[dict[str, Any]]]:
     """Parent chains (root first) of the collections that show approved artwork.
 
     A collection counts when its own page shows a work, directly or in one of
     its series, or when a collection beneath it does. Each one is followed by
     its sub-collections, in the order the collection pages use.
     """
-    chains: dict[str, list[dict[str, Any]]] = {}
-    for entry in curation.load_collections().get("collections", []):
-        slug = entry.get("id", "") if isinstance(entry, dict) else ""
-        if not isinstance(slug, str) or not slug:
+    by_id = {
+        entry["id"]: entry
+        for entry in curation.load_collections().get("collections", [])
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"]
+    }
+    names = {artwork["name"] for artwork in approved_artworks}
+    shown: set[str] = set()
+    for artwork in approved_artworks:
+        memberships = artwork.get("collections")
+        if isinstance(memberships, list):
+            shown.update(slug for slug in memberships if isinstance(slug, str))
+    for series in curation.load_series().get("series", []):
+        if not isinstance(series, dict):
             continue
-        view = curation.collection_view(slug)
-        if view is None:
-            continue
-        if view.get("artworks") or any(
-            series.get("artworks") for series in view.get("series", [])
+        owner, members = series.get("collection"), series.get("images")
+        if (
+            isinstance(owner, str)
+            and isinstance(members, list)
+            and any(isinstance(name, str) and name in names for name in members)
         ):
-            chain = curation.breadcrumb(slug)
-            for depth, ancestor in enumerate(chain, 1):
-                chains.setdefault(ancestor["id"], chain[:depth])
+            shown.add(owner)
+
+    chains: dict[str, list[dict[str, Any]]] = {}
+    for slug in shown & by_id.keys():
+        chain: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        while isinstance(slug, str) and slug in by_id and slug not in seen:
+            seen.add(slug)
+            entry = by_id[slug]
+            chain.append(entry)
+            slug = entry.get("parent", "")
+        chain.reverse()
+        for depth, ancestor in enumerate(chain, 1):
+            if ancestor["id"] not in chains:
+                chains[ancestor["id"]] = chain[:depth]
     return sorted(
         chains.values(),
         key=lambda chain: [
@@ -163,6 +186,7 @@ def _shown_collections() -> list[list[dict[str, Any]]]:
 def llms_txt():
     """Index of the public catalog for AI agents, in the llmstxt.org layout."""
     site = config.SITE_URL.rstrip("/")
+    approved_artworks = sidecars.get_artwork_files(status_filter="approved")
 
     def link(title: str, path: str, note: Any = "") -> str:
         """One list entry. `title` is Markdown already; `note` is plain text."""
@@ -178,10 +202,10 @@ def llms_txt():
             f"/collections/{quote(chain[-1]['id'], safe='')}",
             chain[-1].get("description"),
         )
-        for chain in _shown_collections()
+        for chain in _shown_collections(approved_artworks)
     ]
     artworks = []
-    for item in sidecars.get_artwork_files(status_filter="approved"):
+    for item in approved_artworks:
         name = item.get("name", "")
         if isinstance(name, str) and name:
             artworks.append(
@@ -191,8 +215,10 @@ def llms_txt():
                     item.get("caption"),
                 )
             )
+    # A trailing hash can close an ATX heading instead of appearing as text.
+    gallery_title = _markdown_text(config.GALLERY_TITLE).replace("#", r"\#")
     sections = [
-        f"# {_markdown_text(config.GALLERY_TITLE)}",
+        f"# {gallery_title}",
         "> Curated artwork, with a page for each collection and each work.",
         *(["## Collections", "\n".join(collections)] if collections else []),
         *(["## Artworks", "\n".join(artworks)] if artworks else []),

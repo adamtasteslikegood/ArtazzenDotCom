@@ -506,6 +506,40 @@ def test_llms_txt_lists_only_approved_artworks(
     assert "waiting.jpg" not in client.get("/llms.txt").text
 
 
+def test_llms_txt_reads_each_sidecar_once(client: TestClient, tmp_path, monkeypatch):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    curation = gallery_app.curation
+    for slug in ("first", "second", "third"):
+        curation.upsert_collection({"id": slug})
+    _add_image(image_root, "shared.jpg", collections=["first", "second"])
+    _add_image(image_root, "hidden.jpg", status="hidden", collections=["third"])
+
+    read = gallery_app.sidecars._read_sidecar
+    reads = []
+
+    def record_read(path):
+        reads.append(path.name)
+        return read(path)
+
+    monkeypatch.setattr(gallery_app.sidecars, "_read_sidecar", record_read)
+    sections = _llms_sections(client)
+    assert set(sections["Collections"]) == {
+        f"{_LLMS_SITE}/collections/first",
+        f"{_LLMS_SITE}/collections/second",
+    }
+    assert sorted(reads) == ["hidden.json", "shared.json"]
+
+
+def test_llms_txt_preserves_trailing_hash_in_heading(client: TestClient, monkeypatch):
+    from markdown_it import MarkdownIt
+
+    monkeypatch.setattr(gallery_app.config, "GALLERY_TITLE", "Studio #")
+    response = client.get("/llms.txt")
+    assert MarkdownIt("commonmark").render(response.text).splitlines()[0] == (
+        "<h1>Studio #</h1>"
+    )
+
+
 def test_llms_txt_lists_only_collections_that_show_approved_artwork(
     client: TestClient, tmp_path, monkeypatch
 ):
