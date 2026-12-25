@@ -1,6 +1,7 @@
 """Public gallery routes."""
 
 import logging
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -114,6 +115,101 @@ def sitemap_xml():
     return Response(
         content=xml, media_type="application/xml", headers=media.page_headers()
     )
+
+
+# Characters that would turn catalog text into Markdown markup, and `&` only
+# where it starts a character reference.
+_MARKDOWN_SPECIALS = re.compile(r"[\\`*_~\[\]<>]|&(?=#?\w+;)")
+
+
+def _markdown_text(value: Any) -> str:
+    """Sidecar or registry text as one line that Markdown shows as written."""
+    if not isinstance(value, str):
+        return ""
+    return _MARKDOWN_SPECIALS.sub(r"\\\g<0>", " ".join(value.split()))
+
+
+def _shown_collections() -> list[list[dict[str, Any]]]:
+    """Parent chains (root first) of the collections that show approved artwork.
+
+    A collection counts when its own page shows a work, directly or in one of
+    its series, or when a collection beneath it does. Each one is followed by
+    its sub-collections, in the order the collection pages use.
+    """
+    chains: dict[str, list[dict[str, Any]]] = {}
+    for entry in curation.load_collections().get("collections", []):
+        slug = entry.get("id", "") if isinstance(entry, dict) else ""
+        if not isinstance(slug, str) or not slug:
+            continue
+        view = curation.collection_view(slug)
+        if view is None:
+            continue
+        if view.get("artworks") or any(
+            series.get("artworks") for series in view.get("series", [])
+        ):
+            chain = curation.breadcrumb(slug)
+            for depth, ancestor in enumerate(chain, 1):
+                chains.setdefault(ancestor["id"], chain[:depth])
+    return sorted(
+        chains.values(),
+        key=lambda chain: [
+            (entry.get("order", 0), entry.get("title", ""), entry["id"])
+            for entry in chain
+        ],
+    )
+
+
+@router.get("/llms.txt", response_class=PlainTextResponse)
+def llms_txt():
+    """Index of the public catalog for AI agents, in the llmstxt.org layout."""
+    site = config.SITE_URL.rstrip("/")
+
+    def link(title: str, path: str, note: Any = "") -> str:
+        """One list entry. `title` is Markdown already; `note` is plain text."""
+        note = _markdown_text(note)
+        return f"- [{title}]({site}{path})" + (f": {note}" if note else "")
+
+    collections = [
+        link(
+            " / ".join(
+                _markdown_text(entry.get("title")) or _markdown_text(entry["id"])
+                for entry in chain
+            ),
+            f"/collections/{quote(chain[-1]['id'], safe='')}",
+            chain[-1].get("description"),
+        )
+        for chain in _shown_collections()
+    ]
+    artworks = []
+    for item in sidecars.get_artwork_files(status_filter="approved"):
+        name = item.get("name", "")
+        if isinstance(name, str) and name:
+            artworks.append(
+                link(
+                    _markdown_text(item.get("title")) or _markdown_text(name),
+                    f"/artwork/{quote(name, safe='')}",
+                    item.get("caption"),
+                )
+            )
+    sections = [
+        f"# {_markdown_text(config.GALLERY_TITLE)}",
+        "> Curated artwork, with a page for each collection and each work.",
+        *(["## Collections", "\n".join(collections)] if collections else []),
+        *(["## Artworks", "\n".join(artworks)] if artworks else []),
+        "## Optional",
+        "\n".join(
+            [
+                link("Gallery", "/", "Every artwork on one page"),
+                link("Collections", "/collections", "The top-level collections"),
+                link(
+                    "Join the Collective",
+                    "/join",
+                    "Membership and ways to support the gallery",
+                ),
+            ]
+        ),
+    ]
+    return PlainTextResponse("\n\n".join(sections) + "\n", headers=media.page_headers())
 
 
 def _artwork_paths(name: str) -> list[Path]:

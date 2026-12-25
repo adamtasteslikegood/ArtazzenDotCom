@@ -406,6 +406,222 @@ def test_sitemap_lastmod_advances_when_the_listed_image_changes(
     assert rebuilt_lastmod == changed(display) > stale_lastmod
 
 
+# ---------------------------------------------------------------------------
+# /llms.txt
+# ---------------------------------------------------------------------------
+
+_LLMS_SITE = "https://artazzen.com"
+# An entry whose link text and note contain no unescaped Markdown markup.
+_LLMS_ENTRY = re.compile(
+    r"- \[(?P<title>(?:[^\[\]\\`*_~<>]|\\.)+)\]"
+    r"\((?P<url>https://artazzen\.com/[^\s()<>\[\]]*)\)"
+    r"(?:: (?P<note>(?:[^\[\]\\`*_~<>]|\\.)+))?"
+)
+
+
+def _llms_sections(client: TestClient) -> dict[str, dict[str, tuple[str, str | None]]]:
+    """Parse /llms.txt strictly into {H2 heading: {url: (link text, note)}}."""
+    response = client.get("/llms.txt")
+    assert response.status_code == 200
+    text = response.text
+    assert text.endswith("\n") and not text.endswith("\n\n")
+    lines = text[:-1].split("\n")
+    assert lines[0].startswith("# ") and lines[1] == ""
+    assert lines[2].startswith("> ") and lines[3] == ""
+    sections: dict[str, dict[str, tuple[str, str | None]]] = {}
+    current = None
+    for line in lines[4:]:
+        if not line:
+            continue
+        if line.startswith("## "):
+            assert line[3:] not in sections, line
+            current = sections.setdefault(line[3:], {})
+            continue
+        entry = _LLMS_ENTRY.fullmatch(line)
+        assert entry and current is not None, line
+        assert entry["url"] not in current, line
+        current[entry["url"]] = (entry["title"], entry["note"])
+    assert all(sections.values()), "a section without entries"
+    return sections
+
+
+def _sitemap_locations(client: TestClient) -> set[str]:
+    document = ElementTree.fromstring(client.get("/sitemap.xml").content)
+    namespace = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+    return {node.text for node in document.findall("sm:url/sm:loc", namespace)}
+
+
+def test_llms_txt_follows_the_llmstxt_layout(client: TestClient, tmp_path, monkeypatch):
+    _curation_fixture(tmp_path, monkeypatch)
+    response = client.get("/llms.txt")
+    assert response.headers["content-type"] == "text/plain; charset=utf-8"
+    assert response.text.startswith(f"# {gallery_app.config.GALLERY_TITLE}\n\n> ")
+
+    sections = _llms_sections(client)
+    assert list(sections) == ["Collections", "Artworks", "Optional"]
+    assert sections["Collections"] == {
+        f"{_LLMS_SITE}/collections/flora": ("Flora", None)
+    }
+    assert sections["Artworks"] == {
+        f"{_LLMS_SITE}/artwork/a.jpg": ("A", None),
+        f"{_LLMS_SITE}/artwork/b.jpg": ("B", None),
+        f"{_LLMS_SITE}/artwork/c.jpg": ("C", None),
+    }
+    assert set(sections["Optional"]) == {
+        f"{_LLMS_SITE}/",
+        f"{_LLMS_SITE}/collections",
+        f"{_LLMS_SITE}/join",
+    }
+    # Every entry is a page that answers, and one the sitemap lists too.
+    links = {url for entries in sections.values() for url in entries}
+    assert links <= _sitemap_locations(client)
+    for url in links:
+        assert client.get(url.removeprefix(_LLMS_SITE)).status_code == 200, url
+
+
+def test_llms_txt_lists_only_approved_artworks(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(image_root, "shown.jpg", title="Shown", caption="A short caption")
+    _add_image(image_root, "waiting.jpg", title="Waiting", status="pending")
+    _add_image(image_root, "tucked.jpg", title="Tucked", status="hidden")
+
+    assert _llms_sections(client)["Artworks"] == {
+        f"{_LLMS_SITE}/artwork/shown.jpg": ("Shown", "A short caption")
+    }
+    text = client.get("/llms.txt").text
+    for private in ("waiting.jpg", "Waiting", "tucked.jpg", "Tucked"):
+        assert private not in text
+
+    # Approval and withdrawal show on the next request, with no restart.
+    sidecar_path = image_root / "waiting.json"
+    metadata = json.loads(sidecar_path.read_text())
+    metadata["status"] = "approved"
+    sidecar_path.write_text(json.dumps(metadata))
+    assert f"{_LLMS_SITE}/artwork/waiting.jpg" in _llms_sections(client)["Artworks"]
+
+    metadata["status"] = "hidden"
+    sidecar_path.write_text(json.dumps(metadata))
+    assert "waiting.jpg" not in client.get("/llms.txt").text
+
+
+def test_llms_txt_lists_only_collections_that_show_approved_artwork(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    curation = gallery_app.curation
+    for entry in (
+        {"id": "filled", "title": "Filled", "description": "Direct\nmembers"},
+        {"id": "empty", "title": "Empty"},
+        {"id": "waiting", "title": "Waiting"},
+        {"id": "strips", "title": "Strips"},
+        {"id": "parent", "title": "Parent", "order": 1},
+        {"id": "child", "title": "Child", "parent": "parent"},
+        {"id": "hollow", "title": "Hollow"},
+        {"id": "hollow-child", "title": "Hollow Child", "parent": "hollow"},
+    ):
+        curation.upsert_collection(entry)
+    _add_image(image_root, "direct.jpg", collections=["filled"])
+    _add_image(image_root, "pending.jpg", status="pending", collections=["waiting"])
+    _add_image(image_root, "hidden.jpg", status="hidden", collections=["waiting"])
+    _add_image(image_root, "nested.jpg", collections=["child"])
+    _add_image(image_root, "strip.jpg")
+    curation.upsert_series(
+        {
+            "id": "edits",
+            "title": "Edits",
+            "collection": "strips",
+            "images": ["strip.jpg"],
+        }
+    )
+
+    listed = _llms_sections(client)["Collections"]
+    assert listed == {
+        f"{_LLMS_SITE}/collections/filled": ("Filled", "Direct members"),
+        f"{_LLMS_SITE}/collections/strips": ("Strips", None),
+        f"{_LLMS_SITE}/collections/parent": ("Parent", None),
+        f"{_LLMS_SITE}/collections/child": ("Parent / Child", None),
+    }
+    # A sub-collection follows its parent.
+    order = [url.rsplit("/", 1)[1] for url in listed]
+    assert order.index("child") == order.index("parent") + 1
+    assert set(listed) <= _sitemap_locations(client)
+
+    # A new collection appears once it shows an approved work, and leaves
+    # again when that work is withdrawn.
+    fresh = f"{_LLMS_SITE}/collections/fresh"
+    curation.upsert_collection({"id": "fresh", "title": "Fresh"})
+    assert fresh not in _llms_sections(client)["Collections"]
+    _add_image(image_root, "new.jpg", collections=["fresh"])
+    assert fresh in _llms_sections(client)["Collections"]
+    _add_image(image_root, "new.jpg", status="hidden", collections=["fresh"])
+    assert fresh not in _llms_sections(client)["Collections"]
+
+
+def test_llms_txt_leaves_out_a_section_with_nothing_to_list(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    gallery_app.curation.upsert_collection({"id": "empty", "title": "Empty"})
+    assert list(_llms_sections(client)) == ["Optional"]
+
+    _add_image(image_root, "only.jpg")
+    assert list(_llms_sections(client)) == ["Artworks", "Optional"]
+
+
+def test_llms_txt_keeps_catalog_text_from_becoming_markup(
+    client: TestClient, tmp_path, monkeypatch
+):
+    image_root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(
+        image_root,
+        "a b#(1)&[x].jpg",
+        title="[ink](https://example.com/notes) *study* \\ no_1",
+        caption="First line\n## Not a heading\n> <b>R&amp;D</b> & `code` ~~gone~~",
+        collections=["odd"],
+    )
+    _add_image(image_root, "untitled.jpg", title="")
+    gallery_app.curation.upsert_collection(
+        {"id": "odd", "title": "Odd ]( title", "description": "Two\n\n- lines"}
+    )
+
+    sections = _llms_sections(client)
+    page = f"{_LLMS_SITE}/artwork/a%20b%23%281%29%26%5Bx%5D.jpg"
+    assert sections["Artworks"][page] == (
+        r"\[ink\](https://example.com/notes) \*study\* \\ no\_1",
+        r"First line ## Not a heading \> \<b\>R\&amp;D\</b\> & \`code\` \~\~gone\~\~",
+    )
+    assert client.get(page.removeprefix(_LLMS_SITE)).status_code == 200
+    # Without a title the file name stands in, so the link is never empty.
+    assert sections["Artworks"][f"{_LLMS_SITE}/artwork/untitled.jpg"] == (
+        "untitled.jpg",
+        None,
+    )
+    assert sections["Collections"] == {
+        f"{_LLMS_SITE}/collections/odd": (r"Odd \]( title", "Two - lines")
+    }
+    # The only links are the entries themselves.
+    text = client.get("/llms.txt").text
+    assert text.count("](") - text.count("\\](") == sum(map(len, sections.values()))
+
+
+def test_llms_txt_carries_the_page_cache_headers_and_content_signal(
+    client: TestClient, tmp_path, monkeypatch
+):
+    _curation_fixture(tmp_path, monkeypatch)
+    signal = "search=yes, ai-input=yes, ai-train=no, use=reference"
+    monkeypatch.setattr(gallery_app.config, "CONTENT_SIGNAL", signal)
+    monkeypatch.setattr(gallery_app.config, "CLOUDFLARE_API_TOKEN", "")
+    response = client.get("/llms.txt")
+    assert response.headers["cache-control"] == "public, max-age=0, s-maxage=300"
+    assert response.headers["cache-tag"] == media.PAGES_TAG
+    assert response.headers["content-signal"] == signal
+
+    monkeypatch.setattr(gallery_app.config, "CONTENT_SIGNAL", "")
+    assert "content-signal" not in client.get("/llms.txt").headers
+
+
 def test_canonical_tag_on_public_pages(client: TestClient):
     response = client.get("/")
     assert response.status_code == 200
@@ -5474,6 +5690,7 @@ def test_public_pages_are_edge_cacheable_under_one_tag(client, tmp_path, monkeyp
         "/artwork/a.jpg?from=flora",
         "/join",
         "/sitemap.xml",
+        "/llms.txt",
     ):
         response = client.get(path)
         assert response.status_code == 200, path
@@ -5483,7 +5700,7 @@ def test_public_pages_are_edge_cacheable_under_one_tag(client, tmp_path, monkeyp
         assert response.headers["cache-tag"] == media.PAGES_TAG, path
 
 
-@pytest.mark.parametrize("path", ["/", "/sitemap.xml"])
+@pytest.mark.parametrize("path", ["/", "/sitemap.xml", "/llms.txt"])
 def test_render_spanning_both_purges_is_not_cacheable(
     authed_client, tmp_path, monkeypatch, path
 ):
@@ -5622,6 +5839,7 @@ def test_read_only_requests_do_not_purge_public_pages(
         client.get("/"),
         client.get("/artwork/a.jpg"),
         client.get("/sitemap.xml"),
+        client.get("/llms.txt"),
         authed_client.get("/admin"),
         authed_client.get("/admin/api/collections"),
     ):
