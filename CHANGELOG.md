@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `/llms.txt` lists the public catalog for AI agents in the [llms.txt](https://llmstxt.org/) layout: the gallery title, a one-line summary, the collections, every approved artwork with its caption, and an "Optional" section with the gallery, collections and join pages. It is built on each request, so a newly approved work or a new collection appears without a deploy. Pending and hidden works are never listed, and a collection is listed only when its page, or the page of one of its sub-collections, shows approved artwork. Entries link to the canonical page addresses. It is sent with the same cache headers, `pages` cache tag and `Content-Signal` header as the sitemap, so the purge after a catalog change reaches it. Cloudflare caches no `.txt` address except `/robots.txt` by default: until `/llms.txt` is added to the "Cache public pages" Cache Rule, every request for it goes to Railway. ([#263](https://github.com/adamtasteslikegood/ArtazzenDotCom/issues/263))
+
 ### Security
 
 - Removed `orjson` from `requirements.txt`. Nothing in the app or its dependencies uses it (FastAPI loads it only for `ORJSONResponse`, which the app never uses), and GitHub reports four unpatched advisories against 3.13.0, one of them critical (GHSA-x24x-6cph-g679, GHSA-8w9h-qcf8-jg86, GHSA-gxwc-9pfr-x84p, GHSA-xx49-6mph-j9xm). JSON responses keep using the standard library encoder.
