@@ -50,6 +50,7 @@
                                  onerror="this.onerror=null; this.parentElement.classList.remove('img-loaded'); this.style.display='none'; this.parentElement.classList.add('img-error'); this.parentElement.setAttribute('aria-label', this.alt + ' — image unavailable');">
                             {% else %}
                             <div class="collection-cover-placeholder" aria-hidden="true"></div>
+                            <span class="sr-only">{{ child.title }}</span>
                             {% endif %}
                         </a>
                         <p class="artwork-title">{{ child.title }}</p>
@@ -69,7 +70,7 @@
             <div class="gallery-grid">
                 {% for artwork in artworks %}
                     <div class="artwork-item">
-                        <a href="/artwork/{{ artwork.name }}?from={{ collection.id | urlencode }}" title="View details: {{ artwork.title }}">
+                        <a href="/artwork/{{ artwork.name | urlencode }}?from={{ collection.id | urlencode }}" title="View details: {{ artwork.title }}">
                             <img src="{{ artwork.thumb_url }}"
                                  alt="{{ artwork.title }}"
                                  loading="lazy"

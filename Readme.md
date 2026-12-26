@@ -12,6 +12,7 @@ ArtazzenDotCom is a FastAPI + Jinja2 artwork gallery and curation platform. Imag
 - Per-image JSON sidecars validated against `ImageSidecar.schema.json`; no centralized manifest.
 - `/llms.txt` lists the collections and approved artwork for AI agents ([llmstxt.org](https://llmstxt.org/) layout), built on each request.
 - SEO: canonical URLs, Open Graph + Twitter Card tags, JSON-LD (`VisualArtwork`, `BreadcrumbList`), dynamic sitemap, and robots.txt.
+- Public pages answer `Accept: text/markdown` with a Markdown version for AI agents ([md4a](https://github.com/adamtasteslikegood/md4a-fastapi)).
 - Event-driven intake prepares new artwork without polling the image volume.
 - Optional OpenAI-powered title and description generation with per-field regeneration and preview mode.
 - "Techno-Botanical" design system documented in `DESIGN.md`.
@@ -36,6 +37,14 @@ uvicorn main:app --reload --env-file .env
 
 Gallery: `http://127.0.0.1:8000/` | Admin: `http://127.0.0.1:8000/admin`
 
+For Markdown, run `curl -i -H 'Accept: text/markdown' http://127.0.0.1:8000/`.
+The gallery, collections, artwork and join pages negotiate at their normal URLs.
+Ordinary requests and `text/markdown;q=0` still get HTML. Markdown is generated
+on each request, uses the current deployment for internal links and images, and
+is sent with `Cache-Control: no-store`. `/llms.txt` remains a separate plain-text
+index with canonical links. See [the edge cache prerequisite](CLAUDE.md#cloudflare-cache-purge)
+before enabling this behind Cloudflare.
+
 ## Project Layout
 
 ```
@@ -48,6 +57,7 @@ app/
   curation.py            # Collections + series registries, migration, dedup
   watcher.py             # Targeted intake, pending index and explicit recovery
   seo.py                 # Canonical URLs, OG/Twitter context, JSON-LD builders
+  markdown.py            # Negotiate and convert the rendered public pages
   security.py            # Basic auth dependency + security headers
   routes_admin.py        # All /admin routes (APIRouter)
   routes_public.py       # Gallery, artwork detail, collections (APIRouter)
@@ -66,7 +76,7 @@ scripts/                 # Migration, branch status, codegen utilities
 tests/test_main.py       # Pytest suite
 ```
 
-Module layering (no cycles): `config -> sidecars -> media -> ai_metadata -> curation -> watcher -> seo -> security/routes -> factory -> main`.
+Module layering (no cycles): `config -> sidecars -> media -> ai_metadata -> curation -> watcher -> seo -> markdown/security/routes -> factory -> main`.
 
 ## Route Map
 

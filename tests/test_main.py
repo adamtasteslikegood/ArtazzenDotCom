@@ -899,7 +899,9 @@ def test_llms_txt_matches_a_padded_series_member_as_the_page_does(
         ],
     )
     page = client.get("/collections/strips").text
-    assert 'id="series-edits"' in page and "/artwork/ a.jpg " in page
+    assert 'id="series-edits"' in page
+    assert 'href="/artwork/%20a.jpg%20?from=strips"' in page
+    assert client.get("/artwork/%20a.jpg%20?from=strips").status_code == 200
     assert set(_llms_sections(client)["Collections"]) == {
         f"{_LLMS_SITE}/collections/strips"
     }
@@ -8143,3 +8145,280 @@ def test_deployed_app_writes_no_access_log():
     # Railway's HTTP log already records every request; uvicorn's copy of it
     # is what exceeded the log limit. `uvicorn main:app` run by hand keeps it.
     assert "--no-access-log" in _seed_module().procfile_web_command().split()
+
+
+# ---------------------------------------------------------------------------
+# Markdown for agents (md4a)
+# ---------------------------------------------------------------------------
+
+MARKDOWN = {"Accept": "text/markdown, text/html;q=0.9"}
+
+
+@pytest.fixture
+def markdown_catalog(client, tmp_path, monkeypatch):
+    """Finish startup intake before switching volumes and checking cache headers."""
+    client.portal.call(client.app.state.intake.idle)
+    return _curation_fixture(tmp_path, monkeypatch)
+
+
+def test_public_pages_negotiate_markdown(client, markdown_catalog, monkeypatch):
+    _configure_purge(monkeypatch, [])
+    monkeypatch.setattr(gallery_app.config, "CONTENT_SIGNAL", "ai-train=no")
+    for path in ("/", "/collections", "/collections/flora", "/artwork/a.jpg", "/join"):
+        for _ in range(2):
+            page = client.get(path, headers=MARKDOWN)
+            assert page.status_code == 200, path
+            assert page.headers["content-type"] == "text/markdown; charset=utf-8"
+            assert "accept" in page.headers["vary"].lower(), path
+            assert page.headers["cache-control"] == "no-store", path
+            assert "cache-tag" not in page.headers, path
+            assert page.headers["content-signal"] == "ai-train=no", path
+            assert page.headers["x-frame-options"] == "DENY", path
+            assert "](/" not in page.text, path
+            assert "\n# " in page.text, path
+
+        html = client.get(path, headers={"Accept": "text/html"})
+        assert html.headers["content-type"].startswith("text/html"), path
+        assert "accept" in html.headers["vary"].lower(), path
+        assert html.headers["cache-tag"] == media.PAGES_TAG, path
+
+
+def test_refused_markdown_is_the_plain_page(client, markdown_catalog, monkeypatch):
+    _configure_purge(monkeypatch, [])
+    plain = client.get("/", headers={"Accept": "text/html"})
+    refused = client.get("/", headers={"Accept": "text/html, text/markdown;q=0"})
+    assert refused.text == plain.text
+    assert refused.headers == plain.headers
+    assert refused.headers["cache-tag"] == media.PAGES_TAG
+
+
+def test_repeated_accept_headers_are_one_list(client, markdown_catalog):
+    for values in (
+        ("text/html;q=0.9", "text/markdown"),
+        ("text/html", "text/markdown;q=0"),
+    ):
+        split = client.get("/", headers=[("Accept", value) for value in values])
+        joined = client.get("/", headers={"Accept": ", ".join(values)})
+        assert split.headers == joined.headers, values
+        assert split.text == joined.text, values
+    assert (
+        client.get(
+            "/", headers=[("Accept", "text/html;q=0.9"), ("Accept", "text/markdown")]
+        )
+        .headers["content-type"]
+        .startswith("text/markdown")
+    )
+
+
+def _markdown_links(text):
+    """Destination of each link and image a Markdown reader would see."""
+    from markdown_it import MarkdownIt
+
+    body = text.split("\n---\n", 1)[1]
+    found = []
+    for block in MarkdownIt().parse(body):
+        for token in block.children or []:
+            if token.type == "link_open":
+                found.append(token.attrs["href"])
+            elif token.type == "image":
+                found.append(token.attrs["src"])
+    return found
+
+
+def test_markdown_keeps_metadata_as_text(client, tmp_path, monkeypatch):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    trap = 'Study [ink](https://bad.example/x) ](https://bad.example/y) \\" # <b>'
+    _add_image(
+        root,
+        "a.jpg",
+        title=trap,
+        caption=trap,
+        description=trap,
+        artist=trap,
+        copyright=trap,
+        tags=[trap],
+        collections=["trap"],
+    )
+    gallery_app.curation.upsert_collection(
+        {"id": "trap", "title": trap, "description": trap}
+    )
+    for path, expected in (
+        ("/", "/artwork/a.jpg"),
+        ("/artwork/a.jpg", "/collections/trap"),
+        ("/collections", "/collections/trap"),
+        ("/collections/trap", "/artwork/a.jpg?from=trap"),
+        ("/join", "/artwork/a.jpg"),
+    ):
+        links = _markdown_links(client.get(path, headers=MARKDOWN).text)
+        assert f"http://testserver{expected}" in links, path
+        assert not [link for link in links if "bad.example" in link], path
+
+
+def test_markdown_links_collections_without_a_cover(client, tmp_path, monkeypatch):
+    _make_curation_root(tmp_path, monkeypatch)
+    gallery_app.curation.upsert_collection({"id": "parent", "title": "Parent"})
+    gallery_app.curation.upsert_collection(
+        {"id": "child", "title": "Child", "parent": "parent"}
+    )
+    for path, expected in (
+        ("/collections", "/collections/parent"),
+        ("/collections/parent", "/collections/child"),
+    ):
+        links = _markdown_links(client.get(path, headers=MARKDOWN).text)
+        assert f"http://testserver{expected}" in links, path
+
+
+def test_markdown_is_converted_off_the_event_loop(
+    client, markdown_catalog, monkeypatch
+):
+    import asyncio
+
+    from app import markdown
+
+    convert = markdown.from_html
+    on_loop = []
+
+    def spy(*args):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return convert(*args)
+
+    monkeypatch.setattr(markdown, "from_html", spy)
+    paths = ("/", "/collections", "/collections/flora", "/artwork/a.jpg", "/join")
+    for path in paths:
+        assert client.get(path, headers=MARKDOWN).is_success
+    assert on_loop == [False] * len(paths)
+
+
+def test_artwork_markdown_has_content_without_page_controls(
+    client, tmp_path, monkeypatch
+):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(root, "a b#1.jpg", title="Lotus", tags=["blue lotus", "ink"])
+    _add_image(root, "c.jpg", title="Fern")
+    path = "/artwork/a%20b%231.jpg"
+    assert f"](http://testserver{path} " in client.get("/", headers=MARKDOWN).text
+
+    text = client.get(path, headers=MARKDOWN).text
+    assert "# Lotus" in text
+    assert "* blue lotus\n* ink" in text
+    assert "[Gallery](http://testserver/)" in text
+    for control in ("Previous", "Next", "Full size", "Close", "Join the Collective"):
+        assert control not in text
+
+
+def test_markdown_does_not_reach_hidden_artwork_or_admin(
+    authed_client, tmp_path, monkeypatch
+):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    _add_image(root, "secret.jpg", title="Unseen", status="pending")
+    hidden = authed_client.get("/artwork/secret.jpg", headers=MARKDOWN)
+    assert hidden.status_code == 404
+    assert "Unseen" not in hidden.text
+
+    admin = authed_client.get("/admin", headers=MARKDOWN)
+    assert admin.headers["content-type"].startswith("text/html")
+    assert "vary" not in admin.headers
+
+
+def test_markdown_media_and_series_links_stay_on_the_deployment(
+    client, tmp_path, monkeypatch
+):
+    import yaml
+
+    root = _make_curation_root(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "SITE_URL", "https://canonical.example")
+    filename = "Café #4? 50% (study).jpg"
+    encoded = "Caf%C3%A9%20%234%3F%2050%25%20%28study%29.jpg"
+    _add_real_image(root, filename, title="Lotus", collections=["flora"])
+    media.ensure_derivatives(root / filename)
+    gallery_app.curation.upsert_collection({"id": "flora", "title": "Flora"})
+    gallery_app.curation.upsert_series(
+        {"id": "edits", "title": "Edits", "collection": "flora", "images": [filename]}
+    )
+    path = f"/artwork/{encoded}?from=flora"
+    collection = client.get("/collections/flora", headers=MARKDOWN)
+    assert _markdown_links(collection.text).count(f"http://testserver{path}") == 1
+
+    text = client.get(path, headers=MARKDOWN).text
+    assert "http://testserver/collections/flora#series-edits" in _markdown_links(text)
+    frontmatter = yaml.safe_load(text.split("---\n", 2)[1])
+    assert frontmatter["title"] == "Lotus — Artazzen"
+    assert frontmatter["image"].endswith(f"/.derived/{encoded}.1200.jpg")
+    assert frontmatter["image"].startswith("http://testserver/images/v")
+    images = [url for url in _markdown_links(text) if "/images/" in url]
+    assert len(images) == 2
+    for url in images:
+        assert url.startswith("http://testserver/images/v")
+        assert f"/.derived/{encoded}." in url and url.endswith(".webp")
+    html = client.get(path).text
+    social = frontmatter["image"].replace("http://testserver", config.SITE_URL)
+    assert f'<meta property="og:image" content="{social}">' in html
+    assert f'<link rel="canonical" href="{config.SITE_URL}/artwork/{encoded}">' in html
+
+
+def test_artwork_pager_encodes_filenames_and_preserves_collection(
+    client, tmp_path, monkeypatch
+):
+    root = _make_curation_root(tmp_path, monkeypatch)
+    gallery_app.curation.upsert_collection({"id": "flora", "title": "Flora"})
+    for name in ("a #.jpg", "b.jpg", "c?%.jpg"):
+        _add_image(root, name, collections=["flora"])
+    page = client.get("/artwork/b.jpg?from=flora").text
+    for encoded in ("a%20%23.jpg", "c%3F%25.jpg"):
+        path = f"/artwork/{encoded}?from=flora"
+        assert f'{path}"' in page
+        assert client.get(path).status_code == 200
+
+
+def test_repeated_markdown_reflects_edits_and_withdrawal(
+    client, markdown_catalog, monkeypatch
+):
+    _configure_purge(monkeypatch, [])
+    path = "/artwork/a.jpg"
+    html = client.get(path)
+    assert html.headers["cache-control"] == "public, max-age=0, s-maxage=604800"
+    assert html.headers["cache-tag"] == "pages"
+    assert "# A" in client.get(path, headers=MARKDOWN).text
+    for url in ("/", "/collections/flora"):
+        assert path in client.get(url, headers=MARKDOWN).text
+    sidecar = markdown_catalog / "a.json"
+    data = json.loads(sidecar.read_text())
+    data["title"] = "Revised"
+    sidecar.write_text(json.dumps(data))
+    monkeypatch.setattr(config, "CONTENT_SIGNAL", "")
+    updated = client.get(path, headers=MARKDOWN)
+    assert "# Revised" in updated.text
+    assert "content-signal" not in updated.headers
+    assert updated.headers["cache-control"] == "no-store"
+    data["status"] = "pending"
+    sidecar.write_text(json.dumps(data))
+    assert client.get(path, headers=MARKDOWN).status_code == 404
+    for url in ("/", "/collections/flora"):
+        page = client.get(url, headers=MARKDOWN)
+        assert page.status_code == 200
+        assert path not in page.text and "Revised" not in page.text
+        assert "hidden.jpg" not in page.text
+
+
+def test_markdown_leaves_discovery_errors_and_private_routes_alone(
+    client, markdown_catalog, monkeypatch
+):
+    monkeypatch.setenv("ADMIN_PASSWORD", "testpass")
+    for path, status in (
+        ("/robots.txt", 200),
+        ("/sitemap.xml", 200),
+        ("/llms.txt", 200),
+        ("/collections/missing", 404),
+        ("/artwork/hidden.jpg", 404),
+        ("/admin", 401),
+        ("/admin/api/new-files", 401),
+    ):
+        normal = client.get(path)
+        requested = client.get(path, headers=MARKDOWN)
+        assert requested.status_code == normal.status_code == status, path
+        assert requested.headers == normal.headers, path
+        assert requested.content == normal.content, path
