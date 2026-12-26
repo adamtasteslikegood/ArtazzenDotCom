@@ -10,7 +10,7 @@ All notable changes to this project will be documented in this file.
 
 ### Security
 
-- Removed `orjson` from `requirements.txt`. Nothing in the app or its dependencies uses it (FastAPI loads it only for `ORJSONResponse`, which the app never uses), and GitHub reports four unpatched advisories against 3.13.0, one of them critical (GHSA-x24x-6cph-g679, GHSA-8w9h-qcf8-jg86, GHSA-gxwc-9pfr-x84p, GHSA-xx49-6mph-j9xm). JSON responses keep using the standard library encoder.
+- Removed `orjson` from `requirements.txt`. No dependency requires it, and FastAPI imports it only optionally: the gallery never uses `ORJSONResponse` or needs orjson to serialize a response, and GitHub reports four unpatched advisories against 3.13.0, one of them critical (GHSA-x24x-6cph-g679, GHSA-8w9h-qcf8-jg86, GHSA-gxwc-9pfr-x84p, GHSA-xx49-6mph-j9xm). JSON responses keep using the standard library encoder.
 
 ## [0.8.0] - 2026-12-16
 
