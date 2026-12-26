@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 from fastapi import Request
 
@@ -26,7 +26,7 @@ def build_context(
     structured_data: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build values consumed by the shared SEO template blocks."""
-    canonical = absolute_url(request.url.path)
+    canonical = absolute_url(quote(request.scope["path"]))
     data: list[dict[str, Any]] = []
     if structured_data:
         data.append(structured_data)

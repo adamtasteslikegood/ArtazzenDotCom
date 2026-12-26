@@ -11,7 +11,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- Gallery and collection links to artwork whose file name has a space or a character such as `#`, `?` or `%` are now percent-encoded. A name with `#`, `?` or `%` used to lead to a missing page.
+- Artwork links in the gallery, collections, series, Previous/Next navigation and canonical metadata now percent-encode file names. Characters such as `#`, `?` or `%` could previously lead to a missing page.
 
 ## [0.8.0] - 2026-12-16
 
