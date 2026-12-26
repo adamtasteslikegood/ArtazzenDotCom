@@ -2,9 +2,9 @@
 
 ## Current
 
-- [ ] Review [ART-5](https://artazzen-dev.atlassian.net/browse/ART-5) Search and Chat in the local [prototype](HANDOFF.md#2026-12-26--artazzen-search-and-chat). Before publishing, decide where to serve the UI and verify browser access from that origin.
+- [ ] Compare the [ART-5 prototype](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/354) with [Garden Ink](https://app.paper.design/file/01M9T7CTWE8Q61TPF71PNCDW2V/Pa6). Recheck the saved picks and CI before review. Before publishing, decide where to serve the UI and verify browser access from that origin.
 
-- [ ] Check review feedback and CI on [PR #332](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/332) if still open. Retire this item once merged.
+- [ ] Recheck the [portable preview instructions thread](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/332#discussion_r5061277585) on [PR #332](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/332) after the handoff update.
 
 ## Existing follow-ups to verify, not new assignments
 

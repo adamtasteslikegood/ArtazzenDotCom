@@ -4,11 +4,11 @@
 
 The user asked to start designing the interface for [ART-5](https://artazzen-dev.atlassian.net/browse/ART-5). The connected Jira site doesn't include this board. Use the user's request and the confirmed public API for this pass.
 
-Work is in the sibling `ArtazzenDotCom-find` worktree on `feat/find-ui`, from `origin/dev` 5cfd511. That base lacks shared notes, so keep the existing session history here. The design is a local prototype. Keep hosting, gallery navigation and Cloudflare configuration unchanged.
+Both branches were pushed. [Draft PR #354](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/354) carries the prototype on `feat/find-ui` from `dev` at `5cfd511`. The Jira updates and UI handoff travel separately on `docs/session-memory` in [PR #332](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/332). Neither PR was merged.
 
-The Search and Chat prototype is ready for local review. Commit `175d0e3` on `feat/find-ui` contains all six files under `docs/prototypes/find/`. The Jira updates and UI handoff are tracked separately on `docs/session-memory`. Neither update was pushed or deployed.
+The Artazzen.com design file is [Garden Ink · 09 · Find](https://app.paper.design/file/01M9T7CTWE8Q61TPF71PNCDW2V/Pa6). Compare the light and dark screens with the [preview README](https://github.com/adamtasteslikegood/ArtazzenDotCom/blob/feat/find-ui/docs/prototypes/find/README.md). Paper uses Archivo for the unavailable Clash Grotesk. Two saved picks at `175d0e3` returned 404, so the canvas uses current gallery works.
 
-Next, from `ArtazzenDotCom-find`, run `../ArtazzenDotCom/.venv/bin/python docs/prototypes/find/preview.py` and open [the preview](http://127.0.0.1:8743/). See `docs/prototypes/find/README.md` there for the review steps. The local server handles browser requests because the API preflight omitted `Access-Control-Allow-Origin`. Hosting and browser access for a public UI remain undecided.
+Next, check out `feat/find-ui` or PR #354. In that checkout, activate its virtual environment, run `python -m pip install -r requirements.txt`, then `python docs/prototypes/find/preview.py`. Open [the local preview](http://127.0.0.1:8743/). The local server relays browser requests because the API preflight omitted `Access-Control-Allow-Origin`. Hosting and browser access for a public UI remain undecided.
 
 ## 2026-12-25 · Jira setup complete
 

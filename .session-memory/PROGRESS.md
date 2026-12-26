@@ -7,6 +7,8 @@
 - Both live POST routes worked through the local preview server. Headless checks covered nine viewport widths, duplicate and off-site links, switching modes, chat reset, empty results, rate limits and malformed responses. Fixed a duplicate Shuffle ID. Ruff, Black, JavaScript syntax and README formatting passed.
 - At handoff, `origin/dev` had advanced three documentation commits to `81ecf96`. The [AI Search proposal](https://github.com/adamtasteslikegood/ArtazzenDotCom/blob/81ecf96/docs/superpowers/specs/2026-12-26-ai-search.md) describes a separate retrieval trial. The UI checks did not measure retrieval quality or establish image indexing.
 - Committed the prototype locally as `175d0e3` on `feat/find-ui`. Kept the Jira history through ART-52 and the UI handoff together on `docs/session-memory` as requested.
+- Pushed both branches, opened [draft PR #354](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/354) against `dev` and verified [#332](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/332) was open. Updated the resume instructions for a fresh checkout. At `175d0e3` the [upscaler test](https://github.com/adamtasteslikegood/ArtazzenDotCom/actions/runs/51966079145/job/160670021752) found a file left in staging. Railway skipped the preview after CI failed.
+- Added [Find in Garden Ink](https://app.paper.design/file/01M9T7CTWE8Q61TPF71PNCDW2V/Pa6) with light and dark layouts, 12 artboards and six reusable components. Verified component variants and corrected dark text contrast. The public thumbnails and detail pages for Ghost Pipe and Sunlit Stems Against Blue returned 404 during review.
 
 ## 2026-12-25 · Artazzen.com Jira space
 
