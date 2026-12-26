@@ -28,7 +28,7 @@ librt==0.17.0
 markdown-it-py==4.3.0
 markdownify==1.2.4
 markupsafe==3.0.4
-md4a-fastapi @ https://github.com/adamtasteslikegood/md4a-fastapi/archive/2d48d4509ab5a2d0da0d7569b9cd3611c64d70da.zip#sha256=85a5b3a0c6d817b771a0c548fdc4c347a6f593c00de95661b372588e13f5316c
+md4a-fastapi @ https://github.com/adamtasteslikegood/md4a-fastapi/archive/aee2546bdb4eea64104596571fed98b1ebe1072c.zip#sha256=a3e0cc78e5a1e12ce6f30cc19a7bab4ac67c8f50c4744a49428e8621c7fbe7b4
 mdurl==0.1.2
 mypy==2.5.0
 mypy-extensions==1.2.0
