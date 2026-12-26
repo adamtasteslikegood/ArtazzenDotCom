@@ -1,20 +1,24 @@
 # Edge Architecture Roadmap
 
-Status: every part of step 0 is live and its first week has been measured. One
-follow-up is not confirmed: the purge after 0.8.0 (see
-[Progress on step 0](#progress-on-step-0)). Nothing after step 0 has started.
-Three next moves are proposed and not yet decided: see
-[Proposed next](#proposed-next). Last updated 2026-12-24.
+**26 December 2026 (UTC). Keep FastAPI on Railway.** First prove that a
+browser and a Markdown client can safely share a URL. Then evaluate Cloudflare
+AI Search against the same approved works. Neither needs a Worker cutover.
 
-This is the repo copy of the boards on the "Architecture roadmap" page of the
-Paper file "garden ink". The boards are the illustrated version and this file is
-the text version. **The two are kept in step: a change to one goes into the
-other.** Boards 01 to 04 were drawn on 2026-12-14. Boards 05 ("Step 0 results")
-and 06 ("What next") were added on 2026-12-24, and this file was updated to
-match them.
+| Status       | Evidence or next decision                                                                                                                                                                          |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Measured     | The share reaching Railway fell from about 82% to 6% (1,637 of 27,210 requests, 17–23 Dec). Of page hits plus origin responses, 88% were hits. Compute was about $0.75/month at that week's usage. |
+| Live         | Step 0 and [move A](#move-a-close-the-door), the fourth WAF rule. The [purge after 0.8.0](#progress-on-step-0) is still unconfirmed.                                                               |
+| Staging only | [PR #351](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/351) added `/llms.txt` to `dev` (`5cfd511`). Verified `200 text/plain` on `staging-dev`. Not in production `main` (0.8.0).     |
+| In progress  | [Markdown delivery](superpowers/specs/2026-12-26-markdown-rollout.md): local integration first, then a Railway PR preview. A preview response alone cannot prove Cloudflare cache safety.          |
+| Proposed     | [AI Search evaluation](superpowers/specs/2026-12-26-ai-search.md): compare HTML, the gallery's Markdown and approved derivatives. Start with retrieval, not generated answers.                     |
+| Gated        | [Moves B and C](#proposed-next): test stale HTML separately; require evidence and explicit decisions before changing public serving or moving originals.                                           |
 
-It covers how the public site is cached and served, and how Railway could lose
-its volume and sleep. The application's internal layers are a separate plan:
+The illustrated version lives in Paper, "garden ink":
+[Architecture roadmap](https://app.paper.design/file/01M9T7CTWE8Q61TPF71PNCDW2V/Pa3)
+(boards 01–04, 14 Dec; 05 "Step 0 results" and 06 "What next", 24 Dec),
+[07 · Markdown delivery](https://app.paper.design/file/01M9T7CTWE8Q61TPF71PNCDW2V/Pc4)
+and [08 · AI Search](https://app.paper.design/file/01M9T7CTWE8Q61TPF71PNCDW2V/Pc5).
+Keep the boards and text in step. The application's internal layers are a separate plan:
 [backend-refactor-roadmap.md](backend-refactor-roadmap.md).
 
 ## Progress on step 0
@@ -32,9 +36,10 @@ its volume and sleep. The application's internal layers are a separate plan:
 The Cache Rule matches `/`, `/collections`, `/join`, `/sitemap.xml` and
 everything under `/collections/` and `/artwork/` on `artazzen.com`, never
 `/admin`. Both TTLs follow the app's headers, and a response without a
-`Cache-Control` header is not cached. **A new public page must be added to the
-rule**, or it will keep going to Railway. Details are in `CLAUDE.md` under
-"Cloudflare cache purge".
+`Cache-Control` header is not cached under that rule. **Check two lists before
+shipping a new route:** the WAF must allow it; only public, cacheable pages
+belong in the Cache Rule. `/llms.txt` is allowed but not in that Cache Rule.
+Caching it is a separate decision. See [Cloudflare cache purge](../CLAUDE.md#cloudflare-cache-purge).
 
 **Still to confirm: purge everything once after 0.8.0.** `CLAUDE.md` asks for it
 after any change of the `Content-Signal` value, because a copy already at the
@@ -188,15 +193,17 @@ No purge on change was exercised as part of this measurement.
 
 ## The steps
 
-Each step ships on its own and makes the next one smaller.
+These are the original options, not a deployment schedule. Only step 0 is
+live. Steps 1–3 describe possible end states, not guarantees. For a future
+Worker, prefer [move C](#move-c-publish-snapshots) to a second renderer.
 
-| Step                           | Estimate      | Public pages come from          | Images come from  | Railway                |
-| ------------------------------ | ------------- | ------------------------------- | ----------------- | ---------------------- |
-| 0. Edge rules                  | Half a day    | Edge cache, then FastAPI        | Edge, then volume | Always on, less busy   |
-| 1. Thin Worker                 | A few days    | Worker cache, then FastAPI      | Edge, then volume | Always on              |
-| 2. Images in object storage    | 1 to 2 weeks  | Worker cache, then FastAPI      | R2                | Always on, tiny volume |
-| 3. SQLite catalog, no volume   | 2 to 4 weeks  | Worker, from D1 or stored HTML  | R2                | Asleep unless curating |
-| **Recommended instead of 1-3** | Not estimated | Stored HTML, written on publish | R2                | Asleep unless curating |
+| Step                           | Estimate      | Public pages come from         | Images come from  | Railway                |
+| ------------------------------ | ------------- | ------------------------------ | ----------------- | ---------------------- |
+| 0. Edge rules                  | Half a day    | Edge cache, then FastAPI       | Edge, then volume | Always on, less busy   |
+| 1. Thin Worker                 | A few days    | Worker cache, then FastAPI     | Edge, then volume | Always on              |
+| 2. Images in object storage    | 1 to 2 weeks  | Worker cache, then FastAPI     | R2                | Always on, tiny volume |
+| 3. SQLite catalog, no volume   | 2 to 4 weeks  | Worker, from D1 or stored HTML | R2                | Asleep unless curating |
+| **Recommended instead of 1-3** | Not estimated | Published HTML and Markdown    | Private R2        | Sleep optional         |
 
 The estimates are guesses from reading the code, not from a spike.
 
@@ -209,11 +216,11 @@ deploy or crash on Railway still takes the site down once cached copies expire.
 
 ### Step 1: thin Worker
 
-A Cloudflare Worker with a list of known routes, a page cache and
-stale-on-error. It caches the HTML that Jinja already renders; it does not
-rebuild the templates in JavaScript. Unknown paths stop at the edge, and
-visitors keep getting the last good page while Railway deploys or is down.
-Railway accepts requests only through the Worker. Before calling this done,
+A Cloudflare Worker could cache the HTML that Jinja already renders, without
+rebuilding the templates in JavaScript. Move A already stops unknown paths
+at the apex. A last good copy helps only while one is available and safe to
+serve. A cold miss, including a bypassed Markdown request, still needs Railway.
+This option would require separate approval for origin lockdown. Before calling it done,
 disable the Railway-provided domain and put a dedicated proxied origin hostname
 behind Cloudflare. The Worker strips any client-supplied origin credential and
 injects a secret stored only in Cloudflare; an edge rule rejects origin requests
@@ -227,21 +234,22 @@ runs all day and owns the only copy of the images.
 `app/media.py` reads and writes a bucket in place of a folder, and the Worker
 serves images from it. The approved-only rule moves into the Worker, so the
 Worker needs the list of approved works. Image misses stop reaching Railway and
-image bytes stop counting as Railway egress. PR previews can read one shared seed
-bucket. A small volume remains for sidecars and registries.
+image bytes stop counting as Railway egress. PR previews would still need
+[isolated, preview-safe seeds](../.railway/README.md), not access to production
+objects. A small volume remains for sidecars and registries.
 
 ### Step 3: SQLite catalog, no volume
 
-Sidecars and both registries become tables, and the volume goes away. Railway
-runs only while someone curates, the public site works with Railway off, and
-deploys cause no downtime. It is the biggest rewrite here, and the first admin
-click after a quiet spell waits for a cold start.
+Sidecars and both registries become tables, and the volume goes away. The goal
+would be to serve public reads independently of Railway. That needs an outage
+test, not just a database migration. It is the biggest rewrite here, and with
+sleep enabled the first admin click after a quiet spell waits for a cold start.
 
 ```mermaid
 flowchart LR
   subgraph visit["A visitor opens the gallery (Railway asleep)"]
-    V[Browser] --> W1["Worker: known route?"] --> C["Edge cache"]
-    C -- miss --> P["Page from D1 or stored HTML"]
+    V[Visitor] --> W1["Worker: allowed and not revoked?"] --> C["Cache by representation and revision"]
+    C -- miss --> P["Page from D1 or stored representation"]
     W1 --> R1[("R2: approved previews")]
   end
   subgraph curate["You approve an image (Railway awake)"]
@@ -250,7 +258,7 @@ flowchart LR
   end
 ```
 
-What leaves the volume (1.26 GB, nearly all images):
+What would leave the volume in the original steps 2–3 (1.26 GB, nearly all images):
 
 | What                          | Today                         | After                                  | Watch for                                                                  |
 | ----------------------------- | ----------------------------- | -------------------------------------- | -------------------------------------------------------------------------- |
@@ -308,13 +316,15 @@ conditions below are unchanged.
 
 ## Alternatives, and the recommendation
 
-**Recommended: publish a complete public snapshot on every public-state
-change, and skip the database for now.** Finish step 0 and measure for a week.
-Then do ideas B and C in place of steps 1 to 3. After an approve, public edit,
+**If we move public reads off Railway, publish a complete public snapshot
+on every public-state change and skip the database for now.** This combines
+ideas B and C below into board 06's **move C**, replacing steps 1–3.
+After an approve, public edit,
 unapprove, hide, delete, or collection or series change, FastAPI renders or
-removes every affected page and public preview. It uploads versioned HTML and
-previews, private sidecar JSON and one catalog to a private bucket, then publishes
-an approved-key manifest last. The Worker serves only keys in that manifest and
+removes every affected page and public preview. It uploads versioned HTML,
+Markdown, previews and a public catalog to private storage, then publishes
+an approved-key manifest last. Keep sidecars and registries outside the
+public serving and indexing paths. The Worker serves only keys in that manifest and
 sends `/admin` to Railway. A failed addition or edit leaves the previous complete
 manifest active. A withdrawal is fail-closed: before it is committed or reported
 successful, publish a new revocation generation for every affected route and
@@ -324,12 +334,13 @@ available from the old manifest without exposing the withdrawn work. Fold the
 revocations into the next complete manifest before removing them. Test this by
 warming page and preview caches, hiding a work, forcing the snapshot upload to
 fail, and verifying both old URLs are unavailable while unrelated works still
-load. The end state matches step 3 with one set of templates and no data
-migration. Add SQLite later, when a feature such as search needs queries.
+load. This keeps one set of templates without first migrating the catalog
+to a database. Add SQLite only if an application feature needs it; AI Search
+can consume published artifacts without it.
 
 | Idea                            | What it is                                                                        | The catch                                                                                                                                      | Verdict                                |
 | ------------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| A. Stop at step 0               | Cache rules, tiered cache, scanner block, page purge                              | Railway stays the single point of failure; cached pages cover short outages only                                                               | Do first, whatever comes next          |
+| A. Stop at step 0               | Cache rules, tiered cache, scanner block, page purge                              | Railway stays the single point of failure; cached pages cover short outages only                                                               | Done; retain as baseline               |
 | B. Publish public snapshots     | Render or remove affected pages and public assets after every public-state change | Revoke withdrawals before acknowledgement; upload versioned outputs, then swap the approved-key manifest last                                  | **Recommended**                        |
 | C. No database yet              | Sidecar JSON stays the source of truth in the private bucket beside the images    | Publish one catalog plus the public-key manifest; the Worker must never serve private objects, and bucket writes have no registry file lock    | **Recommended, with B**                |
 | D. SQLite that Python can reach | A hosted SQLite such as Turso, or a file copied to the bucket by Litestream       | One more vendor, or a restore on every wake; a Worker cannot query either as cheaply as D1                                                     | Prefer over D1 if the app stays Python |
@@ -342,50 +353,52 @@ averaged 0.33 GB of memory and under 1% of a CPU, about $3.45 a month.
 
 ## Proposed next
 
-**These are proposals, not decisions.** They are the three moves on board 06,
-drawn on 2026-12-24. Adam has not answered them, nothing here has been built,
-and nothing has been changed in Cloudflare or Railway. The recommendation above
-stands as written until he does.
-
-| Move                 | Size, as a guess      | What changes                                                        | What it buys                                                          | The catch                                                                                                     |
-| -------------------- | --------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| A. Close the door    | Minutes               | A fourth custom rule blocks every address that is not a known route | Railway requests fall from about 234 a day to about 126               | Every new public address must go into this rule as well as the Cache Rule                                     |
-| B. Stay up on stale  | A day, if it holds    | Page headers gain `stale-if-error`                                  | A page the edge still holds outlives its 7 days while Railway is down | Unproven beside `s-maxage`; no help for a page the edge does not hold; must not keep a withdrawn work on view |
-| C. Publish snapshots | Weeks, in four slices | Ideas B and C above, built in four slices                           | The public site no longer needs Railway; originals leave the volume   | The only move with new parts to run: a bucket, a Worker and a publish step                                    |
+Board 06 proposed three moves. A is live. B and C remain experiments or
+decisions for later, not prerequisites for Markdown or Search.
 
 ### Move A: close the door
 
-The rule would block every path outside `/`, `/collections`, `/collections/*`,
-`/artwork/*`, `/images/*`, `/static/*`, `/join`, `/sitemap.xml`, `/robots.txt`,
-`/admin`, `/admin/*`, `/cdn-cgi/*`, `/.well-known/*` and `/favicon.ico`.
+**Live since 25 Dec, `artazzen.com` apex only.** The fourth custom WAF rule
+blocks unknown paths with 403. It allows the gallery, collection, artwork,
+image, static and admin routes, both `/join` and `/join/`, discovery files,
+`/favicon.ico`, `/.well-known/` and `/cdn-cgi/`. It does not check that an
+artwork exists, replace authentication or override other blocks. A new path
+outside the list needs review **before** release.
 
-Replayed on the week of 17 to 23 December, it would have stopped 754 of the
-1,637 requests that reached Railway. All 754 were answered 404. It would have
-blocked no request that was answered below 400, redirects aside. Probes shaped
-like `/admin` addresses would still get through.
+**Deployment check:** of 81 paths checked before and after, 79 were unchanged
+and two unknown paths went from 404 to 403. Separately, `/llms.txt` was a known
+path returning 404, allowed through this rule before the app route shipped.
 
-It would be the fourth of the Free plan's five custom rules. A public address
-missing from it answers 403, so the list becomes a second place, after the
-Cache Rule, to update for every new public page.
+**Earlier forecast, not a result:** replaying the draft list on 17–23 Dec
+would have stopped 754 origin 404s, suggesting about 126 instead of 234 origin
+requests a day. The live exceptions differ, including `/llms.txt`.
+
+**Early comparison, not a daily rate:** Cloudflare's estimated zone totals in
+two matched 18-hour windows, excluding the rollout (UTC, December 2026):
+
+| Window                      | Requests | Nonzero origin status | Of those, 404/405 | Cache hits |
+| --------------------------- | -------: | --------------------: | ----------------: | ---------: |
+| 24 Dec 08:00 → 25 Dec 02:00 |    1,255 |                   175 |               154 |        249 |
+| 25 Dec 08:00 → 26 Dec 02:00 |    1,328 |                    77 |                63 |        423 |
+
+Origin responses fell by 56%. The traffic mix changed and the aggregate
+doesn't identify individual rules. This is neither a causal estimate of
+rule four nor a comparison with the full weeks above.
 
 ### Move B: stay up on stale
 
-Cloudflare's documentation says it serves a stale copy when the origin returns
-a 5xx or cannot be reached, for as long as the copy stays in cache, unless the
-response sets `stale-if-error=0` or, with Origin Cache Control, carries
-`must-revalidate`, `proxy-revalidate` or `s-maxage`. The pages carry `s-maxage`,
-so today a cached page survives an outage only until its 7 days end.
+**Test only; expect no extension.** Cloudflare's
+[Cache-Control reference](https://developers.cloudflare.com/cache/concepts/cache-control/)
+says `stale-if-error` is ignored with an applicable `s-maxage`. Our HTML
+carries `s-maxage`. Do not remove it or count on stale serving for uptime.
 
-The proposal is to add `stale-if-error` to the page headers. The documentation
-says `s-maxage` turns the default off; it does not say `stale-if-error` turns it
-back on. That has to be proved before anything is built on it.
-
-Treat this as warm-cache mitigation, not origin independence. A copy that is
-still fresh is already served without asking Railway, so what move B adds is the
-time after a copy's 7 days. Test an expired, previously cached page with Railway
-unavailable, then repeat with a cold or hard-purged URL. Cloudflare cannot serve
-a stale copy it no longer has, and the app purges every page at startup and
-after each public change, so snapshots still address those misses.
+On an isolated test host only, compare the current headers with a bounded
+`stale-if-error` alongside `s-maxage`, shortening the test TTL. Warm HTML to a
+hit, let it expire, then simulate a 503 or unreachable test origin. Record
+status, body revision and cache status inside and beyond the stale window.
+Repeat cold and after a hard purge: neither has a copy to serve. Fresh hits
+prove nothing about expiry. Exclude Markdown, images, discovery files,
+admin and search answers. Do not take the live origin down.
 
 Test withdrawals before enabling any bounded stale window. Warm a detail page,
 its collection and the sitemap, withdraw the work, and verify after a hard purge
@@ -396,40 +409,51 @@ enable stale serving until the withdrawal path can fail closed.
 
 ### Move C: publish snapshots
 
-This is the existing recommendation, ideas B and C, cut into four slices. Each
-ships on its own, and only the last changes what visitors get.
+**Proposed, not deployed.** Four independently testable steps; only the last
+would change the public origin:
 
-| Slice                            | What it is                                                                                                  | Needs                   |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------- |
-| 1. Snapshot builder              | FastAPI writes every public page, the list of previews and one catalog to a folder, with a manifest         | No new infrastructure   |
-| 2. Bucket and revocation         | Upload the snapshot to a private R2 bucket, manifest last; on a withdrawal, revoke and purge before success | R2 turned on            |
-| 3. Worker on a test hostname     | Serves manifest keys from the bucket, sends `/admin` to Railway, checks revocations before cache and bucket | A hostname              |
-| 4. Cut over, then move originals | Point `artazzen.com` at the Worker; after that, originals go to the bucket and the volume can be removed    | A decision at each step |
+1. **Build locally.** From one approved revision, render HTML and Markdown
+   with their headers, valid `?from=` contexts, discovery files, public
+   catalog and derivative inventory. Compare the manifest against FastAPI,
+   including removals and [variant tests](superpowers/specs/2026-12-26-markdown-rollout.md#acceptance-matrix).
+   No live uploads. Keep the search export tied to the same revision.
+2. **Private R2 and revocation.** Stage immutable artifacts, verify them, then
+   switch the manifest last. Revoke both representations, aliases, summaries
+   and derivatives before acknowledging a withdrawal. Purge page and image
+   tags; deny stale search results and answers independently. Publish only
+   the active revision to the [index](superpowers/specs/2026-12-26-ai-search.md#publish-and-withdraw).
+   Prove interrupted uploads, out-of-order retries and a failed purge cannot
+   re-expose a work. No public bucket or access to originals.
+3. **Worker on a test hostname.** Check the current manifest and revocations
+   before any cache or object read. Deny unknown or unverifiable keys. Keep
+   HTML and Markdown distinct by host, route, allowed context, format and
+   revision; retain Markdown bypass until variant caching is separately
+   proven. Send admin to authenticated FastAPI uncached. Test cold and warm
+   reads with the test origin unavailable, and repeat withdrawal mid-publish.
+4. **Decide twice.** Only after parity, revocation, origin lockdown and a
+   rollback drill, decide whether to switch public reads. Roll back routing
+   only to a source enforcing the latest withdrawals; never restore an old
+   manifest or index blindly. Separately approve any move of originals to
+   private storage. Verify backup, restore, uploads and intake before retiring
+   any volume; sidecars and registries still need durable storage.
 
-The 1.26 GB on the volume fits inside R2's free allowance of 10 GB-months.
+At 1.26 GB, one month's volume alone fits the
+[R2 Standard free storage allowance](https://developers.cloudflare.com/r2/pricing/).
+Count other usage, retained revisions, operations and search costs separately.
 
-### Waiting for an answer
+### Recommendation
 
-Board 06 puts three questions to Adam and gives a view on each. The views are
-the board's, not decisions.
-
-| Question                | The board's view                                                                                                      |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| Add the allowlist rule? | Yes. It is a production Cloudflare change, so it has not been made                                                    |
-| Is sleep still a goal?  | Drop it: it can save at most about $0.75 a month. Judge moves B and C by uptime and by getting originals off one disk |
-| Move C now, or after B? | Prove B first. If B holds, pages already survive an outage and C is only about originals                              |
-
-The last view assumes a copy is still cached. Even if B works, C also keeps
-public pages available after eviction or purge, and on cold cache misses, and an
-image the edge does not hold still needs Railway. The answer to that question
-should rest on both origin-down tests under
-[move B](#move-b-stay-up-on-stale), not on a warm page alone.
+Drop sleep as a goal: the measured compute rate leaves at most about $0.75 a
+month to save. Test B before investing in C, but judge C by cold misses,
+eviction, safe withdrawal and resilience, not just warm HTML. Even if B worked,
+it could not serve a purged page or an uncached image.
 
 ## The scanner rules
 
-Three custom rules on the `artazzen.com` zone block secret and exploit scanners
-with a 403 before they reach Railway. They are in Cloudflare under Security →
-Security rules; nothing in this repo creates them. The Free plan allows five.
+The three original custom rules on the `artazzen.com` zone block secret and
+exploit scanners with a 403 before they reach Railway. With [move A](#move-a-close-the-door)
+there are now four of five in use. They are in Cloudflare under Security →
+Security rules; nothing in this repo creates them.
 
 | Rule         | Blocks                                                                           |
 | ------------ | -------------------------------------------------------------------------------- |
@@ -453,8 +477,8 @@ with a page.
 - Whether a Railway service with a volume can sleep (test in `staging-dev`).
 - How long this app takes to wake.
 - What Image Transformations would cost (idea E).
-- Whether Cloudflare honours `stale-if-error` beside `s-maxage` (move B depends
-  on it).
+- The outcome of the isolated move B test. The documented expectation beside
+  `s-maxage` is **no** stale extension.
 - What the app calls on its own while idle. The quiet-time figures count
   incoming requests only.
 - Which requests would wake Railway. What ended each quiet gap was not counted.
@@ -494,4 +518,7 @@ production deployment of 0.8.0. Zone settings and rules read from the Cloudflare
 API and page headers read from the live site, both on 2026-12-24. Cloudflare's
 documentation on serving stale content
 ([Invalidate Cache](https://developers.cloudflare.com/cache/guides/invalidate-cache/)).
-Only aggregate counts are recorded here.
+For move A: deployment checks on 25 Dec, zone rules read back on 26 Dec,
+and Cloudflare `httpRequestsAdaptiveGroups` for the two UTC windows above
+(eyeball requests, same origin definition). A zero origin status does not
+exclude a failed attempt. Only aggregate counts are recorded here.
