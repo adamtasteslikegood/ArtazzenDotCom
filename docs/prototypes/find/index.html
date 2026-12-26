@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>Find art · Artazzen</title>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://api.fontshare.com">
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=clash-grotesk@500,600,700&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400..700&family=JetBrains+Mono:wght@400;500&display=swap">
+  <link rel="stylesheet" href="find.css">
+  <script src="find.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <path id="petal" d="M0 -2C-2 -5 -4 -11 0 -15C4 -11 2 -5 0 -2Z"/>
+      <g id="quarter">
+        <use href="#petal"/><use href="#petal" transform="rotate(22.5)"/>
+        <use href="#petal" transform="rotate(45)"/><use href="#petal" transform="rotate(67.5)"/>
+      </g>
+      <symbol id="flower" viewBox="-15 -15 30 30">
+        <use href="#quarter"/><use href="#quarter" transform="rotate(90)"/>
+        <use href="#quarter" transform="rotate(180)"/><use href="#quarter" transform="rotate(270)"/>
+      </symbol>
+      <symbol id="magnifier" viewBox="0 0 24 24">
+        <circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/>
+      </symbol>
+      <symbol id="bubble" viewBox="0 0 24 24">
+        <path d="M21 11.4a9 9 0 0 1-9 9 10 10 0 0 1-4-.9L3 21l1.5-5A9 9 0 1 1 21 11.4Z"/>
+        <path d="M8 10h8m-8 4h5"/>
+      </symbol>
+      <symbol id="external" viewBox="0 0 24 24">
+        <path d="M5 19 19 5M5 5h14v14"/>
+      </symbol>
+      <symbol id="moon" viewBox="0 0 24 24">
+        <path d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z"/>
+      </symbol>
+      <symbol id="sun" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="4"/>
+        <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>
+      </symbol>
+      <symbol id="arrow" viewBox="0 0 24 24">
+        <path d="M3 12h18m-8-8 8 8-8 8"/>
+      </symbol>
+      <symbol id="cross" viewBox="0 0 24 24">
+        <path d="m6 6 12 12M18 6 6 18"/>
+      </symbol>
+      <symbol id="shuffle-icon" viewBox="0 0 24 24">
+        <path d="M3 6h2c5 0 7 12 13 12h3m-3-3 3 3-3 3M3 18h2q2 0 4-3m6-8q1-1 3-1h3m-3-3 3 3-3 3"/>
+      </symbol>
+    </defs>
+  </svg>
+  <header class="masthead">
+    <div class="wrap">
+      <a class="brand" href="./index.html" aria-label="Artazzen home">
+        <svg class="mark" aria-hidden="true"><use href="#flower"/></svg>Artazzen
+      </a>
+      <div class="modes" role="group" aria-label="Explore the gallery">
+        <button id="search-mode" aria-pressed="true">
+          <svg aria-hidden="true"><use href="#magnifier"/></svg>Search
+        </button>
+        <button id="chat-mode" aria-pressed="false">
+          <svg aria-hidden="true"><use href="#bubble"/></svg>Chat
+        </button>
+      </div>
+      <div class="tools">
+        <a href="https://artazzen.com/" target="_blank" rel="noopener">
+          Gallery <svg aria-hidden="true"><use href="#external"/></svg>
+        </a>
+        <button id="theme" aria-label="Switch to dark mode">
+          <svg aria-hidden="true"><use href="#moon"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section id="thread" class="column" hidden>
+      <div class="section-head">
+        <h1>Ask Artazzen<span>.</span></h1>
+        <button id="new-chat">New chat</button>
+      </div>
+      <div id="conversation" role="log" aria-label="Conversation"></div>
+    </section>
+
+    <section class="hero" aria-label="Explore art">
+      <div class="column">
+        <h1 id="title">Find art<span>.</span></h1>
+        <form id="composer">
+          <label for="query">
+            <svg aria-hidden="true"><use href="#magnifier"/></svg>
+            <span class="sr-only">Search the gallery</span>
+          </label>
+          <input id="query" name="query" type="text" enterkeyhint="search" maxlength="600"
+                 autocomplete="off" placeholder="Describe a subject, color, or mood…" required>
+          <button id="clear" type="button" aria-label="Clear" hidden>
+            <svg aria-hidden="true"><use href="#cross"/></svg>
+          </button>
+          <button id="send" type="submit" aria-label="Search">
+            <svg aria-hidden="true"><use href="#arrow"/></svg>
+          </button>
+        </form>
+        <div id="suggestions" aria-label="Suggestions"></div>
+        <p id="status" role="status"></p>
+      </div>
+    </section>
+
+    <section id="picks" class="wrap" aria-labelledby="picks-title">
+      <div class="section-head">
+        <h2 id="picks-title">Gallery picks</h2>
+        <button id="shuffle"><svg aria-hidden="true"><use href="#shuffle-icon"/></svg>Shuffle</button>
+      </div>
+      <div class="works" aria-live="polite"></div>
+    </section>
+    <section id="results" class="wrap" aria-labelledby="result-title" hidden>
+      <div class="section-head">
+        <h2 id="result-title" aria-live="polite"></h2>
+        <button id="reset">Clear search <svg aria-hidden="true"><use href="#cross"/></svg></button>
+      </div>
+      <div class="works"></div>
+    </section>
+    <noscript>Enable JavaScript to search or chat, or <a href="https://artazzen.com/">visit the gallery</a>.</noscript>
+  </main>
+  <footer class="wrap">Powered by Cloudflare AI Search</footer>
+
+  <template id="exchange">
+    <article class="turn">
+      <p class="question"></p>
+      <div class="author"><svg class="mark" aria-hidden="true"><use href="#flower"/></svg>Artazzen AI</div>
+      <p class="answer"></p>
+      <div class="sources">
+        <div class="sources-head">
+          Related artwork
+          <button aria-expanded="false"></button>
+        </div>
+        <div class="works"></div>
+      </div>
+    </article>
+  </template>
+  <template id="card">
+    <a class="work" target="_blank" rel="noopener">
+      <div class="picture"><img loading="lazy" alt=""></div>
+      <div class="caption"><span></span><svg aria-hidden="true"><use href="#external"/></svg></div>
+    </a>
+  </template>
+</body>
+</html>
