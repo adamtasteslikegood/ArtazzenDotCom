@@ -1,0 +1,27 @@
+# Progress
+
+## 2026-12-26 · Cloudflare AI Search UI
+
+- Confirmed the public domain `find.artazzen.art` points to the `artazzen.com` crawler. Interpreted `/searc` as `/search`. Public search returned `result.chunks` with duplicate gallery hits. Chat returned top-level `choices` and `chunks`. Use unique artwork page metadata for image links.
+- Built a standalone prototype on `feat/find-ui`. Search groups chunks by artwork URL. Chat supports follow-ups, expandable related works and a reset. The opening picks use eight public thumbnails. The gallery app and Cloudflare configuration were unchanged.
+- Both live POST routes worked through the local preview server. Headless checks covered nine viewport widths, duplicate and off-site links, switching modes, chat reset, empty results, rate limits and malformed responses. Fixed a duplicate Shuffle ID. Ruff, Black, JavaScript syntax and README formatting passed.
+- At handoff, `origin/dev` had advanced three documentation commits to `81ecf96`. The [AI Search proposal](https://github.com/adamtasteslikegood/ArtazzenDotCom/blob/81ecf96/docs/superpowers/specs/2026-12-26-ai-search.md) describes a separate retrieval trial. The UI checks did not measure retrieval quality or establish image indexing.
+- Committed the prototype locally as `175d0e3` on `feat/find-ui`. Kept the Jira history through ART-52 and the UI handoff together on `docs/session-memory` as requested.
+- Pushed both branches, opened [draft PR #354](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/354) against `dev` and verified [#332](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/332) was open. Updated the resume instructions for a fresh checkout. At `175d0e3` the [upscaler test](https://github.com/adamtasteslikegood/ArtazzenDotCom/actions/runs/51966079145/job/160670021752) found a file left in staging. Railway skipped the preview after CI failed.
+- Added [Find in Garden Ink](https://app.paper.design/file/01M9T7CTWE8Q61TPF71PNCDW2V/Pa6) with light and dark layouts, 12 artboards and six reusable components. Verified component variants and corrected dark text contrast. The public thumbnails and detail pages for Ghost Pipe and Sunlit Stems Against Blue returned 404 during review.
+
+## 2026-12-25 · Artazzen.com Jira space
+
+- Created `ART` on artazzen-dev.atlassian.net. Verified the company-managed software type in Jira's directory and opened [Kanban board 34](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) with Jira's default columns. Skipped invitations, agents and integrations.
+- First batch (ART-1–20) grouped work under [Markdown and AI Search](https://artazzen-dev.atlassian.net/browse/ART-1), [navigation and discovery](https://artazzen-dev.atlassian.net/browse/ART-2) and [intake and print](https://artazzen-dev.atlassian.net/browse/ART-3).
+- Checked merged [PR #268](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/268) for fresh preview #317 and [PR #350](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/350) for Dec 17–23 measurements. [PR #319](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/319) addressed #305. Skipped these completed items.
+- Second batch (ART-21–52) compared GitHub dev `5cfd511`, active proposals and all 11 open issues with existing ART work. GitHub #46 → ART-24, #121 → ART-21, #129 → ART-19/20, #173 → ART-15, #174 → ART-14/22/23, #176 and #280 → ART-16, #226 → ART-18, #262 → ART-13, #284 → ART-17. No new ticket for #305.
+- ART-25 covers agent instructions, [ART-26](https://artazzen-dev.atlassian.net/browse/ART-26) and ART-27–33 cover the backend proposal, ART-34–39 cover prompt guidance and upscaler checks, ART-40–44 cover gallery design and deferred reader errors, ART-45–52 cover edge, search, release and memory follow-ups. Verified all 52 titles, types, Backlog states and unassigned fields against Jira's project list.
+
+## 2026-12-19 · Session memory onboarding
+
+- Started from remote dev b59d703 (release preparation PR #330). GitHub showed no open PRs at baseline. Open issues included #176 and #280 (AI metadata races), #284 (upscaler color conversion) and #305 (seed logs). Recheck before prioritizing.
+- Split Pi onboarding from portable memory setup so other harnesses can use the protocol independently. Chose tracked project notes, local Pi notes and a rolling three-to-five-session history rather than raw chat excerpts.
+- Added guidance through CLAUDE.md and a pointer from GEMINI.md. Pi's skill loader recognized both local skills without diagnostics. Installation is not part of the repository.
+- Checked generated guidance, Markdown formatting, links and Git visibility: the three shared files are visible and only the Pi notes are excluded. No application changes. Before the branch backup, `tests/test_main.py` passed (320 passed, 1 skipped), as did Ruff, Black and registry validation (0 images). The broad Prettier glob flagged only the generated pytest cache.
+- Pushed f9340e5 to `docs/session-memory` and opened PR #332 against `dev`. No merge or deployment was requested.
