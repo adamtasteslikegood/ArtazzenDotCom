@@ -26,8 +26,10 @@ AI Search crawl is needed to ship this.
   `0.3.0` is the target, not a guarantee of contents or publication. Resolve
   the refs again before testing; record full revisions with the results.
 
-**Local evidence, not edge evidence.** The gallery integration trial on base
-`5cfd511` passed 81 GET checks on each of two isolated Uvicorn servers: upstream
+**Local evidence, not edge evidence.** These checks ran on the unmerged
+integration submitted as [PR #352 at `a1f18f0`](https://github.com/adamtasteslikegood/ArtazzenDotCom/commit/a1f18f03d7b7e79b51fe44d36941156516373d60),
+not on its `dev` base `5cfd511` alone. Each of two isolated Uvicorn servers
+passed 81 GET checks: upstream
 `dev` (`2d48d45`) first, then the [#67 candidate](https://github.com/adamtasteslikegood/md4a-fastapi/commit/1d1b00d3460fd876a89f89956c23d39ecdef6ced).
 Both served the five page types in both orders and reflected an edit,
 withdrawal (404) and restoration (200). Both kept `Content-Signal` and
@@ -115,7 +117,7 @@ curl -si -H 'Accept: text/html' "$page"
    An empty gallery cannot verify image links or removal. Validate origin
    behavior here, not cache hits.
 3. **Isolated Cloudflare test, only with approval.** Recheck an unused
-   first-level sibling on `artazzen.art`, separate from `find`, the apex and
+   first-level sibling on `artazzen.art`, separate from Search, the apex and
    production. Verify preview ownership, TLS at both hops and no redirect to
    production. Scope the test rules to this host. Reproduce public HTML
    eligibility first, then put **Bypass cache last** for requests to those
@@ -142,15 +144,18 @@ curl -si -H 'Accept: text/html' "$page"
    URLs, both formats and delayed fills; deny the old revision in any
    [search index and answer cache](2026-12-26-ai-search.md#publish-and-withdraw).
 6. **Release separately.** Verify the published wheel and required behavior,
-   replace the temporary pin with the exact PyPI version and rerun the tests
-   and preview, including warm cache. Require a reviewed production bypass
+   replace the temporary pin with the exact PyPI version and repeat local
+   and Railway tests. **Do not promote to production unless steps 3–5 pass
+   on the isolated Cloudflare host with that release candidate.** A direct
+   Railway preview is not a substitute. Require a reviewed production bypass
    **before** exposing negotiation. Purge pre-negotiation pages so old HTML
    without `Vary: Accept` does not survive. Confirm the [originals cutover](../../../Readme.md#environment-variables)
    safeguards. `dev` goes to staging; only a separately approved `main`
    release goes to production. Repeat the public smoke tests after release.
 
-**Hold or roll back** on wrong variants, stale policy, unsafe links or failed
-withdrawal. Keep the bypass, block affected reads if necessary, restore the
+**Hold** if the edge test is not authorized or cache and purge checks remain
+unverified. **Stop or roll back** on wrong variants, stale policy, unsafe links
+or failed withdrawal. Keep the bypass, block affected reads if necessary, restore the
 last safe HTML-only build, discard trial stores and confirm page and affected
 image eviction. A policy change also needs the [policy purge](../../../CLAUDE.md#cloudflare-cache-purge).
 Verify both request types and withdrawn URLs before relaxing safeguards.
