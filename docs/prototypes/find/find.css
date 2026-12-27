@@ -9,6 +9,7 @@
   --muted: #5c5954;
   --rule: #d8d5cd;
   --orange: #fa501b;
+  --error: #a52810;
   --heading: "Clash Grotesk", "Helvetica Neue", Arial, sans-serif;
   --mono: "JetBrains Mono", monospace;
   --gutter: clamp(20px, 5vw, 100px);
@@ -23,6 +24,7 @@
   --muted: #bbb8af;
   --rule: #44423d;
   --orange: #ff8357;
+  --error: #ff9872;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -140,6 +142,7 @@ svg {
   box-shadow: 0 4px 12px #24130b0a, 0 1px 2px #24130b0d;
 }
 #composer:focus-within { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+#composer:has(+ #status.error) { border-color: var(--error); }
 #composer label { display: flex; margin-right: 12px; }
 #composer svg { width: 24px; height: 24px; }
 #query { flex: 1; min-width: 0; height: 48px; outline: none; font-size: 19px; font-weight: 400; }
@@ -176,8 +179,7 @@ svg {
 #suggestions button:hover { color: var(--ink); text-decoration-color: var(--orange); }
 #status:not(:empty) { font-size: 15px; margin-top: 16px; }
 #status a { text-decoration: underline; text-underline-offset: 4px; }
-#status.error { color: #a52810; }
-.dark #status.error { color: #ff9872; }
+#status.error { color: var(--error); }
 .searched .hero { padding-block: 38px; --plate: min(42vw, 850px); }
 .searched .hero h1 { font-size: 48px; margin-bottom: 24px; }
 
