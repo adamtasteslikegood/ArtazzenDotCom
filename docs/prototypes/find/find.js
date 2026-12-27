@@ -2,8 +2,11 @@
 
 const $ = (selector) => document.querySelector(selector);
 const gallery = "https://artazzen.com";
+const previewOrigin = "http://127.0.0.1:8743";
+const maxMessageLength = 32768; // Match the relay's limit in Unicode code points.
 const input = $("#query");
 const form = $("#composer");
+const send = $("#send");
 const statusLine = $("#status");
 
 // A snapshot of public thumbnails keeps the opening view free of AI requests.
@@ -71,6 +74,7 @@ function suggestions() {
     button.textContent = prompt;
     button.onclick = () => {
       input.value = prompt;
+      input.focus();
       form.requestSubmit();
     };
     return button;
@@ -102,7 +106,8 @@ function render() {
   $("#suggestions").hidden = talking || results || !!pending;
   $("#composer label use").setAttribute("href", chat ? "#bubble" : "#magnifier");
   $("#composer label span").textContent = chat ? "Ask Artazzen" : "Search the gallery";
-  $("#send").ariaLabel = pending ? "Stop" : (chat ? "Send question" : "Search");
+  send.type = pending ? "button" : "submit";
+  send.ariaLabel = pending ? "Stop" : (chat ? "Send question" : "Search");
   input.enterKeyHint = chat ? "send" : "search";
   input.readOnly = !!pending;
   form.classList.toggle("busy", !!pending);
@@ -111,6 +116,8 @@ function render() {
 }
 suggestions();
 render();
+// Announce search completion in the persistent status region, not the hidden results.
+$("#result-title").removeAttribute("aria-live");
 
 function notice(text = "", error = false) {
   statusLine.textContent = text;
@@ -122,6 +129,22 @@ function cancel() {
   pending = null;
   notice();
 }
+
+send.onkeydown = (event) => {
+  if (pending && event.repeat && (event.key === "Enter" || event.key === " ")) {
+    event.preventDefault();
+  }
+};
+send.onclick = (event) => {
+  if (!pending) return;
+  // Restoring the submit type below must not submit the same click.
+  event.preventDefault();
+  if (event.detail > 1) return;
+  cancel();
+  render();
+  notice(chat ? "Question stopped." : "Search stopped.");
+  input.focus();
+};
 
 function switchMode(toChat) {
   if (toChat === chat) return;
@@ -226,17 +249,13 @@ function showTurn(question, answer, works) {
 
 form.onsubmit = async (event) => {
   event.preventDefault();
-  if (location.protocol === "file:") {
+  if (pending) return;
+  if (location.origin !== previewOrigin) {
     const link = document.createElement("a");
-    link.href = "http://127.0.0.1:8743/";
+    link.href = previewOrigin + "/";
     link.textContent = "Open the local preview to search and chat";
+    notice();
     statusLine.replaceChildren(link);
-    return;
-  }
-  if (pending) {
-    cancel();
-    render();
-    input.focus();
     return;
   }
   const text = input.value.trim();
@@ -247,7 +266,11 @@ form.onsubmit = async (event) => {
 
   const question = { role: "user", content: text };
   // Keep chat context in this tab only. Ordinary searches are independent.
-  const context = chat ? messages.slice(-12) : [];
+  const context = chat ? messages.slice(-12).map((message) => (
+    message.content.length > maxMessageLength
+      ? { ...message, content: Array.from(message.content).slice(0, maxMessageLength).join("") }
+      : message
+  )) : [];
   const controller = new AbortController();
   pending = controller;
   const timeout = setTimeout(() => controller.abort(), 30000);
@@ -280,11 +303,14 @@ form.onsubmit = async (event) => {
     if (chat) {
       const answer = result.choices?.[0]?.message?.content;
       if (typeof answer !== "string" || !answer.trim()) throw new Error("No answer");
+      const firstTurn = messages.length === 0;
       turn = showTurn(question, answer.trim(), works);
+      // The log was hidden when the first turn was appended.
+      notice(firstTurn ? "Answer ready. See the conversation above." : "");
     } else {
       showResults(works, text);
+      notice(works.length ? `${works.length} artwork${works.length === 1 ? "" : "s"} found.` : "No matches.");
     }
-    notice();
   } catch {
     if (pending === controller) {
       notice(controller.signal.aborted
