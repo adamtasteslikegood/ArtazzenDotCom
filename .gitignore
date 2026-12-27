@@ -30,3 +30,4 @@ services/upscaler/imports/
 
 # Railway IaC SDK (installed only to run railway config plan/apply)
 .railway/node_modules/
+*.DS_Store
