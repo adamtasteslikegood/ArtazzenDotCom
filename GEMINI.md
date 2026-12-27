@@ -1,3 +1,7 @@
+## Session memory
+
+At the start of every session, read and follow [Session memory in AGENTS.md](AGENTS.md#session-memory), including its checkpoint and retention rules.
+
 ## Design System
 
 Always read DESIGN.md before making any visual or UI decisions.
