@@ -45,7 +45,7 @@ This guide summarizes how autonomous coding agents should work inside the Artazz
 
 - Run `pytest` for the automated test suite; CI also runs `ruff check`, `black --check`, and `npx prettier --check`.
 - When adding tests, prefer `pytest` + `httpx` in `tests/test_*.py`, keeping runs fast and isolated.
-- Watch for regressions in gallery view (`/`), admin dashboard (`/admin`), upload flow, metadata persistence, and SEO output (`/robots.txt`, `/sitemap.xml`, canonical/OG/Twitter tags, JSON-LD).
+- Watch for regressions in gallery view (`/`), admin dashboard (`/admin`), upload flow, metadata persistence, and SEO output (`/robots.txt`, `/sitemap.xml`, `/llms.txt`, canonical/OG/Twitter tags, JSON-LD).
 
 ## Sandbox & Approvals
 
