@@ -20,6 +20,7 @@
                                  onerror="this.onerror=null; this.parentElement.classList.remove('img-loaded'); this.style.display='none'; this.parentElement.classList.add('img-error'); this.parentElement.setAttribute('aria-label', this.alt + ' — image unavailable');">
                             {% else %}
                             <div class="collection-cover-placeholder" aria-hidden="true"></div>
+                            <span class="sr-only">{{ collection.title }}</span>
                             {% endif %}
                         </a>
                         <p class="artwork-title">{{ collection.title }}</p>
