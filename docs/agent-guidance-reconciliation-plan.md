@@ -62,9 +62,11 @@ file age. GitHub usage by model does not prove that other tools are unused.
    concise repository-wide risk checks and path-specific instructions only where
    needed; do not rely on an external link being followed during a review.
 2. Correct the Python and intake discrepancies in the source documents, reconcile
-   review scope and remove unsupported comment-format requirements. Regenerate
-   `AGENTS.md` and use the documented `--check` mode in CI; review the resulting
-   diff rather than editing generated text directly.
+   review scope and remove unsupported comment-format requirements. Align the
+   review instruction file's layer list with the current `CLAUDE.md`, including
+   the SEO and Markdown layers. Regenerate `AGENTS.md` and use the documented
+   `--check` mode in CI; review the resulting diff rather than editing generated
+   text directly.
 3. Confirm which of the Gemini and Claude maintenance surfaces are actually used,
    how nested `DESIGN.md` resolves, and whether user-level hooks supply SessionStart.
    Retain, narrow, archive or remove copies only after that inventory; no deletion or
