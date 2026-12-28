@@ -242,16 +242,6 @@ show 'text/html, text/markdown;q=0'     # HTML, even after Markdown requests
 show text/html                          # still text/html, HIT
 ```
 
-Cloudflare ignores `Vary: Accept` by default, so a page already cached as HTML is also what an agent asking for Markdown gets. A second Cache Rule, "Bypass cache for Markdown", must come **after** "Cache public pages" (the last matching rule wins): expression `any(lower(http.request.headers["accept"][*])[*] contains "text/markdown")`, Cache eligibility **Bypass cache**. Without it nothing breaks for browsers, but agents get HTML whenever the page is cached. Test it after adding the rule, and after any change to either rule, with a page that is already cached as HTML:
-
-```bash
-url=https://artazzen.com/collections
-show() { curl -s -o /dev/null -D - -H "Accept: $1" "$url" | grep -iE '^(content-type|cache-control|content-signal|cf-cache-status):'; }
-show text/html; show text/html          # second: text/html, cf-cache-status: HIT
-show text/markdown; show text/markdown  # both: text/markdown, no-store, the CONTENT_SIGNAL value, never HIT
-show text/html                          # still text/html, HIT
-```
-
 `CONTENT_SIGNAL` is sent as a header, so a copy already at the edge keeps the old value (or none) until it expires, up to a year for images. `/robots.txt` and `/static` have no cache tag. After deploying a change of the value, use Caching → Configuration → Purge Everything in Cloudflare.
 
 The plan for caching, scanner blocking and leaving the volume, with its current progress, is [docs/edge-architecture-roadmap.md](docs/edge-architecture-roadmap.md). Its scanner rules answer 403 to a new public `.json` or `.js` address outside `/static/` until an exception is added.
