@@ -3,6 +3,7 @@
 /Static/images/
 __pycache__/
 .venv/
+/.pi/memory/
 .env
 .aa
 .gemini/

@@ -28,11 +28,10 @@ librt==0.17.0
 markdown-it-py==4.3.0
 markdownify==1.2.4
 markupsafe==3.0.4
-md4a-fastapi==0.2.0
+md4a-fastapi==0.3.0
 mdurl==0.1.2
 mypy==2.5.0
 mypy-extensions==1.2.0
-orjson==3.13.0
 packaging==26.4
 pathspec==1.1.1
 pillow==13.0.0

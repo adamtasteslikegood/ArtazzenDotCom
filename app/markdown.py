@@ -10,6 +10,8 @@ from fastapi import Request
 # are not public API, so md4a-fastapi stays pinned and the tests cover them.
 from md4a._negotiation import accepts_markdown, html_to_markdown
 
+from app import config
+
 CONTENT_TYPE = "text/markdown; charset=utf-8"
 
 # Page controls that only help someone looking at the page. The breadcrumb's
@@ -35,10 +37,15 @@ def wanted(request: Request) -> bool:
 def from_html(html: str, base_url: str) -> str:
     """Convert a rendered page. CPU-bound: call it from a sync route."""
     soup = BeautifulSoup(html, "html.parser")
+    origin = base_url.rstrip("/")
     # Saved Markdown has no page address to resolve a relative link against.
     for name in ("href", "src"):
         for tag in soup.select(f'[{name}^="/"]'):
-            tag[name] = base_url.rstrip("/") + str(tag[name])
+            tag[name] = origin + str(tag[name])
+    if image := soup.select_one('meta[property="og:image"][content]'):
+        url = str(image["content"])
+        if url.startswith(f"{config.SITE_URL}/"):
+            image["content"] = origin + url.removeprefix(config.SITE_URL)
     # `escape_misc` covers page text but not attributes, where a title such as
     # "Study](https://..." would end the link early.
     for tag in soup.select("[alt]"):
