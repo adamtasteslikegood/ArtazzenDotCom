@@ -11,6 +11,7 @@ ArtazzenDotCom is a FastAPI + Jinja2 artwork gallery and curation platform. Publ
 - Check sidecar and curation registry changes against their schemas; preserve fields, atomic writes, membership and ordering, and safe concurrent updates.
 - Check media and cache changes for approved-only derivatives, correct invalidation and purges, and stale public pages or previews.
 - Check SEO changes for consistent canonical, Open Graph, JSON-LD, robots and sitemap output for approved works.
+- Check agent discovery and negotiated pages: list only approved works in `/llms.txt`, keep `Vary: Accept` on both HTML and Markdown, and keep Markdown responses `no-store`.
 - Check intake and background work for lost or duplicated work, stale state, and regression tests; preserve acyclic app layers and `Static/` capitalization.
 - On follow-up reviews, avoid repeating resolved feedback and focus on changed lines unless an unchanged issue is critical.
 
