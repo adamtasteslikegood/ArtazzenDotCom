@@ -59,10 +59,10 @@
         <svg class="mark" aria-hidden="true"><use href="#flower"/></svg>Artazzen
       </a>
       <div class="modes" role="group" aria-label="Explore the gallery">
-        <button id="search-mode" aria-pressed="true">
+        <button id="search-mode" aria-pressed="true" data-preview-control disabled>
           <svg aria-hidden="true"><use href="#magnifier"/></svg>Search
         </button>
-        <button id="chat-mode" aria-pressed="false">
+        <button id="chat-mode" aria-pressed="false" data-preview-control disabled>
           <svg aria-hidden="true"><use href="#bubble"/></svg>Chat
         </button>
       </div>
@@ -70,7 +70,7 @@
         <a href="https://artazzen.com/" target="_blank" rel="noopener">
           Gallery <svg aria-hidden="true"><use href="#external"/></svg>
         </a>
-        <button id="theme" aria-label="Switch to dark mode">
+        <button id="theme" aria-label="Switch to dark mode" data-preview-control disabled>
           <svg aria-hidden="true"><use href="#moon"/></svg>
         </button>
       </div>
@@ -94,15 +94,16 @@
             <svg aria-hidden="true"><use href="#magnifier"/></svg>
             <span class="sr-only">Search the gallery</span>
           </label>
-          <input id="query" name="query" type="text" enterkeyhint="search" maxlength="600"
-                 autocomplete="off" placeholder="Describe a subject, color, or mood…" required>
+          <input id="query" type="text" enterkeyhint="search" maxlength="600"
+                 autocomplete="off" placeholder="Describe a subject, color, or mood…" required data-preview-control disabled>
           <button id="clear" type="button" aria-label="Clear" hidden>
             <svg aria-hidden="true"><use href="#cross"/></svg>
           </button>
-          <button id="send" type="submit" aria-label="Search">
+          <button id="send" type="submit" aria-label="Search" data-preview-control disabled>
             <svg aria-hidden="true"><use href="#arrow"/></svg>
           </button>
         </form>
+        <p id="preview-fallback">Search and chat need the preview script. If they don’t start, reload or <a href="https://artazzen.com/">visit the gallery</a>.</p>
         <p id="status" role="status"></p>
         <div id="suggestions" aria-label="Suggestions"></div>
       </div>
@@ -111,7 +112,7 @@
     <section id="picks" class="wrap" aria-labelledby="picks-title">
       <div class="section-head">
         <h2 id="picks-title">Gallery picks</h2>
-        <button id="shuffle"><svg aria-hidden="true"><use href="#shuffle-icon"/></svg>Shuffle</button>
+        <button id="shuffle" data-preview-control disabled><svg aria-hidden="true"><use href="#shuffle-icon"/></svg>Shuffle</button>
       </div>
       <div class="works" aria-live="polite"></div>
     </section>
@@ -122,7 +123,6 @@
       </div>
       <div class="works"></div>
     </section>
-    <noscript>Enable JavaScript to search or chat, or <a href="https://artazzen.com/">visit the gallery</a>.</noscript>
   </main>
   <footer class="wrap">Powered by Cloudflare AI Search</footer>
 
