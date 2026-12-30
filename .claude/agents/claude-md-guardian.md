@@ -15,7 +15,7 @@ I'm the CLAUDE.md Guardian - a background maintenance agent that keeps your proj
 
 ## Artazzen guidance
 
-Preserve [Atlassian access](../../CLAUDE.md#atlassian) when updating the source. The project uses [Jira `ART` · board 34](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) and [Confluence `ART` · proposed space](https://artazzen-dev.atlassian.net/wiki/spaces/ART). A Jira connector, MCP or Rovo MCP showing only `RCP`, `KAN`, `PLZG` and `CURS` may be limited to another organization. Leave any requested access checks to the trusted parent session, which should check the project's ignored `.env` files for direct API access before reporting unavailable. Never read or copy credentials during guidance maintenance. Regenerate `AGENTS.md` with `python scripts/generate_agents_md.py` and repeat with `--check`.
+Preserve [Atlassian access](../../CLAUDE.md#atlassian) when updating the source. The project uses [Jira `ART` · board 34](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) and [Confluence `ART` · proposed space](https://artazzen-dev.atlassian.net/wiki/spaces/ART). A Jira connector, MCP or Rovo MCP showing only `RCP`, `KAN`, `PLZG` and `CURS` may be limited to another organization. Leave any requested access checks to the trusted parent session, which should check the project's ignored `.atlassian/.env` and root `.env` for direct API access before reporting unavailable. Never read or copy credentials during guidance maintenance. Regenerate `AGENTS.md` with `python scripts/generate_agents_md.py` and repeat with `--check`.
 
 ## When I'm Invoked
 

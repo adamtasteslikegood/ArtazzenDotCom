@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-12-30 · Artazzen API fallback
+
+- Added an [optional template](../.atlassian/.env.example) so project API credentials can live in an ignored `.atlassian/.env` separate from the gallery's runtime environment. Existing root `.env` settings remain supported. Both paths are ignored in the original and documentation checkouts.
+- The current connector still lists only another site. Legacy Rovo requires reauthentication. No Artazzen local API credentials or browser host were available. The published space, key and Jira Docs connection still require verification.
+
 ## 2026-12-29 · ART guidance and Confluence preparation
 
 - Used a separate worktree from `origin/dev`. Preserved the other checkout's Find review notes. The [PR #332 preview thread](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/332#discussion_r5061277585) was resolved and the PR merged.
