@@ -9,6 +9,10 @@ This guide summarizes how autonomous coding agents should work inside the Artazz
 - Treat sidecar JSON files next to each image as the source of truth—the schema lives in `ImageSidecar.schema.json`.
 - Preserve `Static/` capitalization; FastAPI mounts it at `/static`.
 
+## Project tracking
+
+For requested Atlassian work, use [Jira `ART` · board 34](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) and [Confluence `ART` · proposed space](https://artazzen-dev.atlassian.net/wiki/spaces/ART). Atlassian/Jira connectors, MCP or Rovo MCP may show only one organization. If access fails or only `RCP`, `KAN`, `PLZG` and `CURS` appear, in a trusted session check Artazzen's ignored local `.env` files for direct API credentials before reporting unavailable. Verify the site and key first. Never expose secrets or load them in untrusted PR jobs. See the **Atlassian** section of the repository's `CLAUDE.md` or generated `AGENTS.md` for the read-only checks.
+
 ## Daily Workflow
 
 1. **Understand the request.** Confirm whether it is a code change, doc update, or review. Ask clarifying questions only when truly needed.
@@ -32,13 +36,10 @@ This guide summarizes how autonomous coding agents should work inside the Artazz
 
 ## Tooling Expectations
 
-- Python ≥3.10 recommended (virtual env: `python -m venv .venv` → `source .venv/bin/activate`).
+- Python ≥3.11 required (virtual env: `python -m venv .venv` → `source .venv/bin/activate`).
 - Install dependencies with `pip install -r requirements.txt`.
-- Local server: `uvicorn main:app --reload` and visit `http://127.0.0.1:8000/`.
-- Useful API probes:
-  - `curl http://127.0.0.1:8000/admin/api/new-files`
-  - `curl -F "files=@/path/to/image.jpg" http://127.0.0.1:8000/admin/upload`
-  - `curl http://127.0.0.1:8000/admin/config`
+- Set `ADMIN_PASSWORD` in the ignored local `.env`, start `uvicorn main:app --reload --env-file .env` and visit `http://127.0.0.1:8000/`.
+- Local admin probes require HTTP Basic authentication. Use `curl --user "${ADMIN_USERNAME:-admin}" http://127.0.0.1:8000/admin/api/new-files` and enter the password at the prompt. See **Testing** in `CLAUDE.md` for the upload and config checks.
 - Sidecar management CLI: `python manage_sidecars.py validate`.
 
 ## Testing & Quality
@@ -49,7 +50,7 @@ This guide summarizes how autonomous coding agents should work inside the Artazz
 
 ## Sandbox & Approvals
 
-- Default sandbox mode is `workspace-write`; network is restricted. Request escalation only if absolutely required and provide one-sentence justification.
+- Check the active session's filesystem, network and approval settings. Request escalation only when necessary and supported, with a one-sentence justification.
 - Never execute GUI apps or destructive commands without explicit user direction.
 - If unexpected repo changes appear mid-task, stop and ask how to proceed.
 

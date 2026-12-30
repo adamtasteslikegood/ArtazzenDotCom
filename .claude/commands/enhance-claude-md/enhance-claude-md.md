@@ -7,6 +7,8 @@ description: Initialize or enhance CLAUDE.md files using the claude-md-enhancer 
 
 This command uses the `claude-md-enhancer` skill to initialize or enhance CLAUDE.md files for your project.
 
+In ArtazzenDotCom, preserve [the Atlassian section](../../../CLAUDE.md#atlassian) and its imports. The project uses [Jira `ART` · board 34](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) and [Confluence `ART` · proposed space](https://artazzen-dev.atlassian.net/wiki/spaces/ART). A Jira connector, MCP or Rovo MCP showing only `RCP`, `KAN`, `PLZG` and `CURS` may be limited to another organization. Leave any requested access checks to the trusted parent session, which should check the project's ignored `.env` files for direct API access before reporting unavailable. Never read or copy credentials during guidance maintenance. Delegate regeneration of `AGENTS.md` to the parent session when tools are restricted.
+
 ---
 
 ## Phase 1: Discovery - Check Current State

@@ -16,7 +16,7 @@ main (production)          ← deployed to Railway production environment
 | Branch                                 | Purpose                   | Deploys To                        | Protected                               |
 | -------------------------------------- | ------------------------- | --------------------------------- | --------------------------------------- |
 | `main`                                 | Production-ready code     | Railway production                | Yes — PR required, all threads resolved |
-| `dev`                                  | Integration and staging   | Railway staging (when configured) | Yes — PR required                       |
+| `dev`                                  | Integration and staging   | Railway staging (when configured) | Yes — PR required, all threads resolved |
 | `feat/*`, `fix/*`, `docs/*`, `chore/*` | Short-lived work branches | Railway PR previews               | No                                      |
 
 ### Rules
@@ -29,21 +29,16 @@ main (production)          ← deployed to Railway production environment
 
 ## GitHub Rulesets
 
-Two rulesets enforce branch protection:
-
-### `dev` (targets default branch)
+[Check the current rulesets](https://github.com/adamtasteslikegood/ArtazzenDotCom/rules) before a merge. Both `dev` and `main` require the following protections.
 
 - No direct push, no force-push, no deletion
-- Pull request required (0 approvals minimum)
+- Pull request required (0 approvals minimum), all review threads resolved
+- Rebase or merge commit only
 - Copilot code review on push and drafts
 - CodeQL security scanning (high+ security, errors threshold)
 - Code quality checks (errors threshold)
 
-### `main_railway_production` (targets `main`, `production`, `prod`)
-
-- Everything in the `dev` ruleset, plus:
-- **Required review thread resolution** — every PR comment thread must be resolved before merge
-- Allowed merge methods: rebase or merge commit (no squash)
+The [dev ruleset](https://github.com/adamtasteslikegood/ArtazzenDotCom/rules/20827220) requires **Tests & coverage** and **Type check**. The [production ruleset](https://github.com/adamtasteslikegood/ArtazzenDotCom/rules/20827389) covers `main`, `production` and `prod` and requires **Validate version bump** on an up-to-date branch. A [second default branch ruleset](https://github.com/adamtasteslikegood/ArtazzenDotCom/rules/15769835) also applies to `dev`.
 
 ## PR Lifecycle
 
@@ -54,7 +49,7 @@ Two rulesets enforce branch protection:
 5. **Automated checks** — wait for CodeQL, Copilot review, and code quality to pass.
 6. **Review** — request review if needed. Read every comment carefully.
 7. **Respond** — reply to each review thread. Push fix commits (don't force-push).
-8. **Resolve threads** — all comment threads must be marked resolved (enforced by ruleset on `main`).
+8. **Resolve threads** — resolve all review threads before merging to `dev` or `main`.
 9. **Merge** — use rebase or merge commit. Delete the feature branch after merge.
 
 ### Check Branch Status
@@ -225,6 +220,8 @@ Releases use semantic versioning (`X.Y.Z`) with GitHub tagged releases.
 5. Railway auto-deploys from `main`
 
 ### CI Workflows
+
+The CI push trigger also covers `feature/**`. For the usual `feat/`, `fix/`, `docs/` and `chore/` branches, check the PR run against `dev`.
 
 | Workflow       | Trigger              | Purpose                                         |
 | -------------- | -------------------- | ----------------------------------------------- |

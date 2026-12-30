@@ -1,11 +1,35 @@
 # Agent guidance reconciliation plan
 
+## 2026-12-29 review for [ART-25](https://artazzen-dev.atlassian.net/browse/ART-25)
+
+Reviewed against `dev` at `d178d1a`. [CLAUDE.md](../CLAUDE.md#atlassian) owns the Artazzen access procedure. The proposed Confluence space still needs confirmation on the Artazzen site. No separate Codex or ChatGPT project instructions were found. Codex and Pi use the generated root file.
+
+| File or scope                                                              | Discrepancy and disposition                                                                                                                                                                                                                           |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CLAUDE.md`                                                                | Corrected the branch prefix, incomplete review pagination, single-module test command, missing admin authentication, pending-only response, monitoring description and obsolete release-gate setup step. Guarded the existing local environment file. |
+| `AGENTS.md`                                                                | The snapshot matched its inputs but inherited their errors. Regenerated it with Atlassian instructions ahead of the lengthy imports.                                                                                                                  |
+| `docs/agent-handbook.md`                                                   | Aligned Python with `pyproject.toml` (3.11+), corrected the admin probe and removed fixed assumptions about sandbox settings.                                                                                                                         |
+| `BRANCHING_STRATEGY.md`                                                    | Updated the ruleset count, required checks, thread resolution on both branches and CI push trigger.                                                                                                                                                   |
+| `.github/copilot-instructions.md`                                          | Replaced polling with event-driven intake. Distinguished the sidecar and settings write paths. Added Markdown, local configuration and the wider test suite.                                                                                          |
+| `.github/instructions/code-review.instructions.md`                         | Restored SEO and Markdown in the layer list. The application-only scope still conflicts with the planning-document rule. The requested format and review timing remain preferences to verify.                                                         |
+| `GEMINI.md`                                                                | Already included session memory, unlike the Dec 22 baseline. Added project access instructions.                                                                                                                                                       |
+| `artazzen-design-system/project/GEMINI.md` and `project/uploads/GEMINI.md` | Local design exports lack later application guidance. Linked the root design source for application work and preserved the archived `GEMINI-6d253234.md` upload.                                                                                      |
+| `DESIGN.md` and nested exports                                             | Root warns about incomplete tokens. The nested exports omit the accent algorithm and later accessibility guidance. Kept the originals for provenance.                                                                                                 |
+| `.claude/agents/claude-md-guardian.md` and `.claude/settings.json`         | Corrected the automatic startup claim. The tracked hook only runs before Bash tool calls. No hook changes.                                                                                                                                            |
+| `.claude/commands/enhance-claude-md/`                                      | Corrected the README's skill path and told the command to preserve the access section. Generic examples in `claudeforge-skill` remain reusable.                                                                                                       |
+| `Readme.md`                                                                | Fixed environment-file overwrite, admin probes, test directory and the pending plus gallery response. Quick Start and Contributing are sections of this file.                                                                                         |
+| `.session-memory/`                                                         | Updated the handoff for merged PR #332 and the Find review. Connector scope in earlier sessions is historical.                                                                                                                                        |
+
+The local Claude validator flagged the original 384-line entry point against its 300-line recommendation. The [architecture reference](gallery-architecture.md) is now a separate import. The generated file still includes the full reference. The placeholder scan also matches ordinary references to the session TODO file.
+
+## Original assessment
+
 Baseline: tracked files on `dev` at `a461b84`, reviewed 2026-12-22. This is a
 prioritized first pass, not a full validation of every skill example or local
 user-level setting. The ranking reflects observed drift and review impact, not
 file age. GitHub usage by model does not prove that other tools are unused.
 
-## Findings, largest observed drift first
+### Findings, largest observed drift first
 
 1. **`.github/instructions/code-review.instructions.md`** — `applyTo: "**"`
    makes this broad. It says to review only application code, but its calibration

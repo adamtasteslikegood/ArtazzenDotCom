@@ -1,5 +1,13 @@
 # Progress
 
+## 2026-12-29 · ART guidance and Confluence preparation
+
+- Used a separate worktree from `origin/dev`. Preserved the other checkout's Find review notes. The [PR #332 preview thread](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/332#discussion_r5061277585) was resolved and the PR merged.
+- Reviewed the active instruction files, confirmed that Codex reads generated `AGENTS.md`, added site and credential checks in the sources and regenerated the snapshot. Checked the GitHub rulesets and event-driven intake against current code.
+- Verified the Find palette on [Paper page 09](https://app.paper.design/file/01M9T7CTWE8Q61TPF71PNCDW2V/Pa6). The connector did not grant the Artazzen site. No Confluence creation, Jira link or theme was verified.
+- Prepared `ArtaZzen-Confluence.zip` outside the repo with a homepage, five GitHub guides, two Jira review drafts and the design reference. Verified the archive, repository links and two ART query definitions offline. The [guidance audit](../docs/agent-guidance-reconciliation-plan.md) records remaining review-policy and design discrepancies.
+- Moved the gallery architecture reference to an import after the Claude validator flagged the entry point length. Verified generation, formatting and the complete inlined reference.
+
 ## 2026-12-26 · Cloudflare AI Search UI
 
 - Confirmed the public domain `find.artazzen.art` points to the `artazzen.com` crawler. Interpreted `/searc` as `/search`. Public search returned `result.chunks` with duplicate gallery hits. Chat returned top-level `choices` and `chunks`. Use unique artwork page metadata for image links.

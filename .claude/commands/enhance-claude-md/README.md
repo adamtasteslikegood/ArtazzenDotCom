@@ -141,7 +141,7 @@ The command follows the **Multi-Phase Pattern** (similar to `codebase-analyze`):
 
 **Required**:
 - `claude-md-enhancer` skill must be installed
-  - Project-level: `.claude/skills/claude-md-enhancer/`
+  - In this repository: [claudeforge-skill/SKILL.md](../../skills/claudeforge-skill/SKILL.md) declares the name `claude-md-enhancer`.
   - User-level: `~/.claude/skills/claude-md-enhancer/`
 
 **Recommended**:

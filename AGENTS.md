@@ -24,9 +24,18 @@ Keep about three sessions of history, up to five for short sessions. Use `~~supe
 
 Track all three files alongside work or in dedicated planning commits under the normal branch and authorization rules. Local saves alone cannot survive disk loss. Don't publish automatically. Reconcile both branches' useful context during merges rather than taking one side wholesale.
 
+## Atlassian
+
+Use `https://artazzen-dev.atlassian.net` for [Jira `ART` · board 34](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) and [Confluence `ART` · proposed space](https://artazzen-dev.atlassian.net/wiki/spaces/ART). Jira is the company-managed Artazzen.com Kanban project. Leave the older `ARTZN` project alone. The Confluence key and URL are provisional until the ArtaZzen space is verified.
+
+1. For requested Jira or Confluence work, select this exact site in the Atlassian/Jira connector, MCP or Rovo MCP. A connection may expose only one organization at a time. Seeing only `RCP`, `KAN`, `PLZG` and `CURS` suggests a different site. Never substitute its cloud ID or write there.
+2. Before reporting access unavailable, check this project's trusted, ignored local `.env` files for Artazzen site settings and direct API credentials. A separate worktree may lack the original checkout's `.env`. Read only relevant fields (e.g. `ATLASSIAN_EMAIL`, `ATLASSIAN_API_TOKEN`) as data. Never source the file, overwrite it, print values or put secrets in arguments, logs, issues, pages or commits. Never load credentials in untrusted PR jobs.
+3. Verify the site before sending credentials. For an unscoped API token use the exact site above. For a [scoped token](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/) use `https://api.atlassian.com/ex/{jira|confluence}/{cloudId}` with the ID from this site's `/_edge/tenant_info`. Check access read-only with `GET /rest/api/3/project/ART` or `GET /wiki/api/v2/spaces?keys=ART` as appropriate. Confirm the returned key, name and site before any requested change. Check existing spaces and work items to avoid duplicates.
+4. If needed, try a signed-in Artazzen browser session. Report which site or permission is missing without exposing credentials. Ask for reconnection or local configuration, never a token in chat.
+
 ## Pi orientation
 
-Use the Quick Start, Architecture and Testing sections below. Start at `app/factory.py` for gallery wiring; the separate print service has its own [upscaler instructions](services/upscaler/README.md). Use the repo's virtual environment and run `python scripts/generate_agents_md.py` after editing this guidance in `CLAUDE.md`, then repeat with `--check`.
+Use Quick Start, the [gallery architecture](docs/gallery-architecture.md) and Testing below. Start at `app/factory.py` for gallery wiring. The separate print service has its own [upscaler instructions](services/upscaler/README.md). Use the repo's virtual environment and run `python scripts/generate_agents_md.py` after editing `CLAUDE.md` or its imports, then repeat with `--check`.
 
 Pi skills use `/skill:name` when installed. Neither onboarding skill is required to resume. Optional `.pi/memory/` notes are local to Pi, not automatically loaded; never keep shared context only there.
 
@@ -42,6 +51,10 @@ This guide summarizes how autonomous coding agents should work inside the Artazz
 - Respect the FastAPI + Jinja2 architecture in the `app/` package (`main.py` is a thin entrypoint shim).
 - Treat sidecar JSON files next to each image as the source of truth—the schema lives in `ImageSidecar.schema.json`.
 - Preserve `Static/` capitalization; FastAPI mounts it at `/static`.
+
+## Project tracking
+
+For requested Atlassian work, use [Jira `ART` · board 34](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) and [Confluence `ART` · proposed space](https://artazzen-dev.atlassian.net/wiki/spaces/ART). Atlassian/Jira connectors, MCP or Rovo MCP may show only one organization. If access fails or only `RCP`, `KAN`, `PLZG` and `CURS` appear, in a trusted session check Artazzen's ignored local `.env` files for direct API credentials before reporting unavailable. Verify the site and key first. Never expose secrets or load them in untrusted PR jobs. See the **Atlassian** section of the repository's `CLAUDE.md` or generated `AGENTS.md` for the read-only checks.
 
 ## Daily Workflow
 
@@ -66,13 +79,10 @@ This guide summarizes how autonomous coding agents should work inside the Artazz
 
 ## Tooling Expectations
 
-- Python ≥3.10 recommended (virtual env: `python -m venv .venv` → `source .venv/bin/activate`).
+- Python ≥3.11 required (virtual env: `python -m venv .venv` → `source .venv/bin/activate`).
 - Install dependencies with `pip install -r requirements.txt`.
-- Local server: `uvicorn main:app --reload` and visit `http://127.0.0.1:8000/`.
-- Useful API probes:
-  - `curl http://127.0.0.1:8000/admin/api/new-files`
-  - `curl -F "files=@/path/to/image.jpg" http://127.0.0.1:8000/admin/upload`
-  - `curl http://127.0.0.1:8000/admin/config`
+- Set `ADMIN_PASSWORD` in the ignored local `.env`, start `uvicorn main:app --reload --env-file .env` and visit `http://127.0.0.1:8000/`.
+- Local admin probes require HTTP Basic authentication. Use `curl --user "${ADMIN_USERNAME:-admin}" http://127.0.0.1:8000/admin/api/new-files` and enter the password at the prompt. See **Testing** in `CLAUDE.md` for the upload and config checks.
 - Sidecar management CLI: `python manage_sidecars.py validate`.
 
 ## Testing & Quality
@@ -83,7 +93,7 @@ This guide summarizes how autonomous coding agents should work inside the Artazz
 
 ## Sandbox & Approvals
 
-- Default sandbox mode is `workspace-write`; network is restricted. Request escalation only if absolutely required and provide one-sentence justification.
+- Check the active session's filesystem, network and approval settings. Request escalation only when necessary and supported, with a one-sentence justification.
 - Never execute GUI apps or destructive commands without explicit user direction.
 - If unexpected repo changes appear mid-task, stop and ask how to proceed.
 
@@ -280,7 +290,7 @@ main (production)          ← deployed to Railway production environment
 | Branch                                 | Purpose                   | Deploys To                        | Protected                               |
 | -------------------------------------- | ------------------------- | --------------------------------- | --------------------------------------- |
 | `main`                                 | Production-ready code     | Railway production                | Yes — PR required, all threads resolved |
-| `dev`                                  | Integration and staging   | Railway staging (when configured) | Yes — PR required                       |
+| `dev`                                  | Integration and staging   | Railway staging (when configured) | Yes — PR required, all threads resolved |
 | `feat/*`, `fix/*`, `docs/*`, `chore/*` | Short-lived work branches | Railway PR previews               | No                                      |
 
 ### Rules
@@ -293,21 +303,16 @@ main (production)          ← deployed to Railway production environment
 
 ## GitHub Rulesets
 
-Two rulesets enforce branch protection:
-
-### `dev` (targets default branch)
+[Check the current rulesets](https://github.com/adamtasteslikegood/ArtazzenDotCom/rules) before a merge. Both `dev` and `main` require the following protections.
 
 - No direct push, no force-push, no deletion
-- Pull request required (0 approvals minimum)
+- Pull request required (0 approvals minimum), all review threads resolved
+- Rebase or merge commit only
 - Copilot code review on push and drafts
 - CodeQL security scanning (high+ security, errors threshold)
 - Code quality checks (errors threshold)
 
-### `main_railway_production` (targets `main`, `production`, `prod`)
-
-- Everything in the `dev` ruleset, plus:
-- **Required review thread resolution** — every PR comment thread must be resolved before merge
-- Allowed merge methods: rebase or merge commit (no squash)
+The [dev ruleset](https://github.com/adamtasteslikegood/ArtazzenDotCom/rules/20827220) requires **Tests & coverage** and **Type check**. The [production ruleset](https://github.com/adamtasteslikegood/ArtazzenDotCom/rules/20827389) covers `main`, `production` and `prod` and requires **Validate version bump** on an up-to-date branch. A [second default branch ruleset](https://github.com/adamtasteslikegood/ArtazzenDotCom/rules/15769835) also applies to `dev`.
 
 ## PR Lifecycle
 
@@ -318,7 +323,7 @@ Two rulesets enforce branch protection:
 5. **Automated checks** — wait for CodeQL, Copilot review, and code quality to pass.
 6. **Review** — request review if needed. Read every comment carefully.
 7. **Respond** — reply to each review thread. Push fix commits (don't force-push).
-8. **Resolve threads** — all comment threads must be marked resolved (enforced by ruleset on `main`).
+8. **Resolve threads** — resolve all review threads before merging to `dev` or `main`.
 9. **Merge** — use rebase or merge commit. Delete the feature branch after merge.
 
 ### Check Branch Status
@@ -490,6 +495,8 @@ Releases use semantic versioning (`X.Y.Z`) with GitHub tagged releases.
 
 ### CI Workflows
 
+The CI push trigger also covers `feature/**`. For the usual `feat/`, `fix/`, `docs/` and `chore/` branches, check the PR run against `dev`.
+
 | Workflow       | Trigger              | Purpose                                         |
 | -------------- | -------------------- | ----------------------------------------------- |
 | `ci.yml`       | Push/PR to dev, main | Lint, typecheck, test, prettier, security scan  |
@@ -503,11 +510,13 @@ Releases use semantic versioning (`X.Y.Z`) with GitHub tagged releases.
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env   # fill in ADMIN_PASSWORD + API keys
+test -e .env || cp .env.example .env   # set ADMIN_PASSWORD locally, preserve existing credentials
 uvicorn main:app --reload --env-file .env
 ```
 
 Gallery: `http://127.0.0.1:8000/` | Admin: `http://127.0.0.1:8000/admin`
+
+<!-- Inlined from docs/gallery-architecture.md -->
 
 ## Architecture
 
@@ -544,7 +553,7 @@ scripts/                 # ahead-behind.sh, generate_agents_md.py, migrate_v2.py
 .railway/                # Railway IaC (railway.ts): applied by hand, never read on deploy
 docs/agent-handbook.md   # Agent Handbook source (imported by CLAUDE.md via @)
 .claude/                 # Claude Code hooks + settings
-tests/test_main.py       # Pytest suite
+tests/                   # Pytest suite including intake and route tests
 ```
 
 ### Generated Files
@@ -578,7 +587,7 @@ Layering (no cycles): `config → sidecars → media → ai_metadata → curatio
 | `/admin`                       | GET      | Admin dashboard                                          |
 | `/admin/review`                | GET      | Review queue                                             |
 | `/admin/review/{image_name}`   | GET      | Review specific image                                    |
-| `/admin/api/new-files`         | GET      | JSON: pending files                                      |
+| `/admin/api/new-files`         | GET      | JSON: pending and gallery files                          |
 | `/admin/reconcile`             | POST     | Queue a discovery pass after out-of-band volume changes  |
 | `/admin/image/{image_name}`    | GET      | Image of any status for the admin (`?w=480\|1600\|2560`) |
 | `/images/[v<token>/]{name}`    | GET      | Approved `.derived/` WebP and JPEG previews              |
@@ -594,6 +603,8 @@ Layering (no cycles): `config → sidecars → media → ai_metadata → curatio
 | `/admin/config/reset`          | POST     | Reset AI config                                          |
 | `/admin/ai/regenerate`         | POST     | AI regeneration (supports `fields`, `force`, `preview`)  |
 
+<!-- End of docs/gallery-architecture.md -->
+
 ## Tech Stack
 
 - **Runtime**: Python 3.11+, FastAPI, Uvicorn
@@ -601,7 +612,7 @@ Layering (no cycles): `config → sidecars → media → ai_metadata → curatio
 - **Image processing**: Pillow
 - **Validation**: jsonschema, Pydantic
 - **HTTP client**: httpx (for AI API calls)
-- **Monitoring**: Sentry SDK
+- **Monitoring**: Sentry SDK is pinned. The gallery does not initialize it.
 - **Testing**: pytest, pytest-asyncio, Playwright
 - **Deployment**: Procfile-based (Heroku/Railway style)
 
@@ -620,12 +631,12 @@ pytest                    # Run test suite
 python manage_sidecars.py validate  # Validate all sidecars
 ```
 
-Manual verification endpoints:
+Manual verification on a local instance (curl prompts for the admin password, upload writes a test image):
 
 ```bash
-curl http://127.0.0.1:8000/admin/api/new-files
-curl -F "files=@image.jpg" http://127.0.0.1:8000/admin/upload
-curl http://127.0.0.1:8000/admin/config
+curl --user "${ADMIN_USERNAME:-admin}" http://127.0.0.1:8000/admin/api/new-files
+curl --user "${ADMIN_USERNAME:-admin}" -F "files=@image.jpg" http://127.0.0.1:8000/admin/upload
+curl --user "${ADMIN_USERNAME:-admin}" http://127.0.0.1:8000/admin/config
 ```
 
 ## Git Workflow
@@ -642,7 +653,7 @@ bash scripts/ahead-behind.sh --base dev  # compare against dev
 
 # Start a new feature branch from dev
 git checkout dev && git pull origin dev
-git checkout -b feature/my-thing dev
+git checkout -b feat/my-thing dev
 ```
 
 Always branch from `dev`, never from `main`. PRs target `dev`.
@@ -660,7 +671,7 @@ Direct pushes to `dev` and `main` are **blocked** by GitHub rulesets. All change
 3. **Request review** if needed; respond to every comment.
 4. **Read all review comments** — do not merge with unread feedback.
 5. **Fix requested changes**, push new commits, and reply to each thread.
-6. **Resolve all comment threads** (required on `main` by ruleset).
+6. **Resolve all comment threads** (required on both `dev` and `main`).
 7. **Merge** via rebase or merge commit (squash is not allowed by ruleset).
 
 ### Releasing to Production
@@ -672,7 +683,7 @@ Releases use semantic versioning (`X.Y.Z`) with GitHub tagged releases.
 3. **PR to `main`** — the `release-gate` CI check validates: valid semver in `VERSION`, incremental bump from `main`, fresh tag, CHANGELOG entry exists, `pyproject.toml` matches.
 4. **Merge** — on merge to `main`, the `release` workflow auto-creates a git tag (`vX.Y.Z`) and GitHub release with changelog notes.
 
-> **Manual step**: Add "Release gate / Validate version bump" to the `main` branch ruleset's required checks in GitHub settings to enforce gating.
+> The `main` ruleset requires the **Validate version bump** check.
 
 ## Deployment
 
@@ -765,9 +776,9 @@ Follow the four Karpathy principles for LLM-assisted coding:
 
 1. **Branch** from `dev` using the appropriate prefix (`feat/`, `fix/`, `docs/`, `chore/`).
 2. **Develop** incrementally — commit often with clear messages.
-3. **Validate** — run the CI checks locally before pushing:
+3. **Validate** — run these local checks before pushing. See [CI](.github/workflows/ci.yml) for the full set.
    ```bash
-   pytest tests/test_main.py -q                          # Tests
+   pytest tests/ -q                                       # Gallery tests
    python manage_sidecars.py validate                     # Sidecar JSON
    ruff check .                                           # Lint
    black --check --target-version py311 .                 # Format (Python)
@@ -785,15 +796,15 @@ When receiving code review or preparing to merge, use the GitHub API to read **a
 
 ```bash
 # Full review bodies (includes suppressed Copilot reviews)
-gh api repos/{owner}/{repo}/pulls/{number}/reviews \
+gh api --paginate repos/{owner}/{repo}/pulls/{number}/reviews \
   --jq '.[] | {user: .user.login, state: .state, body: .body}'
 
 # Inline review comments (file-level feedback)
-gh api repos/{owner}/{repo}/pulls/{number}/comments \
+gh api --paginate repos/{owner}/{repo}/pulls/{number}/comments \
   --jq '.[] | {user: .user.login, path: .path, body: .body}'
 
 # General PR comments (top-level discussion)
-gh api repos/{owner}/{repo}/issues/{number}/comments \
+gh api --paginate repos/{owner}/{repo}/issues/{number}/comments \
   --jq '.[] | {user: .user.login, body: .body}'
 ```
 
@@ -803,25 +814,7 @@ A deterministic PreToolUse hook (`.claude/hooks/pretooluse-pr-review-nudge.sh`) 
 
 ## Common Commands
 
-```bash
-# Development
-uvicorn main:app --reload --env-file .env     # Start dev server with local env
-pytest                                       # Run test suite
-python manage_sidecars.py validate           # Validate sidecar JSON
-
-# API probes
-curl http://127.0.0.1:8000/admin/api/new-files
-curl -F "files=@image.jpg" http://127.0.0.1:8000/admin/upload
-curl http://127.0.0.1:8000/admin/config
-
-# Branch management
-bash scripts/ahead-behind.sh                 # Branch divergence vs default
-bash scripts/ahead-behind.sh --base dev      # Branch divergence vs dev
-
-# Generated files
-python scripts/generate_agents_md.py         # Regenerate AGENTS.md from CLAUDE.md
-python scripts/generate_agents_md.py --check # Validate AGENTS.md is current
-```
+See [Quick Start](#quick-start) for the local server, [Testing](#testing) for tests and API probes, [Git Workflow](#git-workflow) for branch comparisons and [Pi orientation](#pi-orientation) for regenerating `AGENTS.md`.
 
 ## Quality Checklist
 
@@ -841,6 +834,7 @@ When the user's request matches an available skill, invoke it via the Skill tool
 
 Key routing rules:
 
+- Jira and Confluence → follow [Atlassian](#atlassian). Where installed, use PM Skills with `atlassian-admin`, `confluence-expert` or `atlassian-templates` as appropriate.
 - Product ideas/brainstorming → invoke /office-hours
 - Strategy/scope → invoke /plan-ceo-review
 - Architecture → invoke /plan-eng-review

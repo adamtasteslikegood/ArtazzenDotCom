@@ -4,6 +4,10 @@
 
 ArtazzenDotCom is a FastAPI + Jinja2 artwork gallery and curation platform. Public gallery at `/`, admin dashboard at `/admin`. Deployed on Railway, auto-deploys from `main`.
 
+## Atlassian
+
+For requested Atlassian work, use [Jira `ART` · board 34](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) and [Confluence `ART` · proposed space](https://artazzen-dev.atlassian.net/wiki/spaces/ART). Atlassian/Jira connectors, MCP or Rovo MCP may show only one organization. If access fails or only `RCP`, `KAN`, `PLZG` and `CURS` appear, in a trusted session check Artazzen's ignored local `.env` files for direct API credentials before reporting unavailable. Verify the site and key first. Never expose secrets or load them in untrusted PR jobs. Follow [the access checks](../CLAUDE.md#atlassian).
+
 ## Code Review
 
 - Flag concrete regressions in changed behavior using repository evidence; avoid formatting-only comments and speculative scale concerns.
@@ -27,8 +31,9 @@ app/
   media.py               # Image URLs, cache headers, WebP derivatives, CDN purge
   ai_metadata.py         # OpenAI prompt/request/populate pipeline
   curation.py            # Collections + series registries, migration
-  watcher.py             # Pending-file detection and background poll
+  watcher.py             # Event-driven intake and pending index
   seo.py                 # Canonical URLs, OG/Twitter context, JSON-LD builders
+  markdown.py            # Markdown representations of public pages
   security.py            # Basic auth dependency + security headers
   routes_admin.py        # All /admin routes (APIRouter)
   routes_public.py       # Gallery, artwork detail, collections (APIRouter)
@@ -40,17 +45,17 @@ Static/                  # Mounted at /static (preserve capital S)
   css/                   # Stylesheets
   images/                # Artwork files + co-located .json sidecars
     .curation/           # collections.json + series.json registries
-tests/test_main.py       # Pytest suite
+tests/                   # Pytest suite including intake and route tests
 ```
 
-Layering (no cycles): `config → sidecars → media → ai_metadata → curation → watcher → seo → security/routes → factory → main`.
+Layering (no cycles): `config → sidecars → media → ai_metadata → curation → watcher → seo → markdown/security/routes → factory → main`.
 
 ## Key Concepts
 
 - **Image sidecars**: Every image in `Static/images/` has a co-located `.json` sidecar conforming to `ImageSidecar.schema.json`. Required fields: `title`, `description`, `ai_generated`, `ai_details`, `status`, `detected_at`.
 - **Collections (v3)**: Album-like groups. Sidecar `collections` array is authoritative membership; metadata lives in `.curation/collections.json`.
 - **Series (v3)**: Ordered groups of related edits, owned by one collection. Registry at `.curation/series.json` is authoritative.
-- **Background watcher**: Scans for new images on startup and queues them for review.
+- **Intake**: A single consumer processes queued artwork after admin changes. Startup, AI settings changes and authenticated reconciliation request discovery.
 - **AI metadata**: Optional OpenAI integration generates titles/descriptions, controlled via `/admin/config`.
 - **SEO metadata**: Every public page gets canonical URLs, Open Graph and Twitter Card tags, and optional JSON-LD (`VisualArtwork`, `BreadcrumbList`). `/robots.txt` disallows `/admin`; `/sitemap.xml` is generated at request time for approved artworks and collections that are non-empty or have child collections.
 
@@ -68,7 +73,8 @@ Layering (no cycles): `config → sidecars → media → ai_metadata → curatio
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn main:app --reload          # dev server → http://127.0.0.1:8000/
+test -e .env || cp .env.example .env  # set ADMIN_PASSWORD locally
+uvicorn main:app --reload --env-file .env  # dev server → http://127.0.0.1:8000/
 ```
 
 Key env vars: `ADMIN_PASSWORD` (required for admin), `MY_OPENAI_API_KEY`, `IMAGES_DIR` (defaults to `Static/images`), `OPENAI_IMAGE_METADATA_MODEL`, `OPENAI_TIMEOUT_SECONDS`, `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ZONE_ID` (optional cache purge).
@@ -86,9 +92,9 @@ Regression-check: gallery view (`/`), admin dashboard (`/admin`), upload flow, c
 
 ## Common Pitfalls
 
-- The background watcher runs as an asyncio task; use the module-level lock when writing shared sidecar/config state.
+- Use `sidecars.sidecar_mutation_lock.held()` for sidecar mutations and the existing `_save_admin_settings` path for AI settings. `_save_ai_config` acquires its own lock. The intake index has a separate async lock.
 - Image uploads are validated against `ALLOWED_IMAGE_EXTENSIONS`.
-- Sidecar writes must be atomic (`write temp → rename`) to avoid corruption during polling.
+- Write sidecars atomically (`write temp → rename`) so concurrent readers see complete files.
 - Do not introduce extra keys beyond `ImageSidecar.schema.json`, and do not drop required keys from sidecar JSON.
 - Cross-module calls go through module attributes (e.g. `config.IMAGES_DIR`).
 

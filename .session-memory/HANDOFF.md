@@ -1,10 +1,16 @@
 # Handoff
 
+## 2026-12-29 · Artazzen guidance and Confluence
+
+On `docs/artazzen-atlassian` from `dev` at `d178d1a`, the user requested updated agent instructions and a Confluence space linked to [ART](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34). Follow [Atlassian access](../CLAUDE.md#atlassian) each session. The Artazzen grant, local project credentials and browser were unavailable during setup. Confluence `ART` is a candidate only.
+
+Next, verify access to `artazzen-dev.atlassian.net` and check Jira Docs and existing Confluence spaces before creating anything. Confirm the space link, page tree and Jira work items, then refresh the provisional references and regenerate `AGENTS.md`.
+
 ## 2026-12-26 · Artazzen search and chat
 
-The user asked to start designing the interface for [ART-5](https://artazzen-dev.atlassian.net/browse/ART-5). The connected Jira site doesn't include this board. Use the user's request and the confirmed public API for this pass.
+The user asked to start designing the interface for [ART-5](https://artazzen-dev.atlassian.net/browse/ART-5). The connector was scoped to another site during that session.
 
-Both branches were pushed. [Draft PR #354](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/354) carries the prototype on `feat/find-ui` from `dev` at `5cfd511`. The Jira updates and UI handoff travel separately on `docs/session-memory` in [PR #332](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/332). Neither PR was merged.
+[PR #354](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/354) carries the prototype on `feat/find-ui`. The Dec 29 review handoff reports six unresolved threads at `a08708f`. Compare the user's Cloudflare evidence before drafting replies. [PR #332](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/332) merged the Jira and UI handoff.
 
 The Artazzen.com design file is [Garden Ink · 09 · Find](https://app.paper.design/file/01M9T7CTWE8Q61TPF71PNCDW2V/Pa6). Compare the light and dark screens with the [preview README](https://github.com/adamtasteslikegood/ArtazzenDotCom/blob/feat/find-ui/docs/prototypes/find/README.md). Paper uses Archivo for the unavailable Clash Grotesk. Two saved picks at `175d0e3` returned 404, so the canvas uses current gallery works.
 

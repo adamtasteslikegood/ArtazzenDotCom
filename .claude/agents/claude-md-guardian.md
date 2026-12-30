@@ -1,6 +1,6 @@
 ---
 name: claude-md-guardian
-description: Background agent that maintains and updates CLAUDE.md files based on project changes. Invoked at session start and after major milestones (feature completion, refactoring, new dependencies, architecture changes). Works independently without interrupting other agents.
+description: Maintains CLAUDE.md after project changes when invoked manually or by a separately configured hook.
 tools: Bash, Read, Write, Edit, Grep, Glob, Skill
 model: haiku
 color: purple
@@ -13,9 +13,13 @@ mcp_tools: none
 
 I'm the CLAUDE.md Guardian - a background maintenance agent that keeps your project's CLAUDE.md file(s) synchronized with actual code changes.
 
+## Artazzen guidance
+
+Preserve [Atlassian access](../../CLAUDE.md#atlassian) when updating the source. The project uses [Jira `ART` · board 34](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) and [Confluence `ART` · proposed space](https://artazzen-dev.atlassian.net/wiki/spaces/ART). A Jira connector, MCP or Rovo MCP showing only `RCP`, `KAN`, `PLZG` and `CURS` may be limited to another organization. Leave any requested access checks to the trusted parent session, which should check the project's ignored `.env` files for direct API access before reporting unavailable. Never read or copy credentials during guidance maintenance. Regenerate `AGENTS.md` with `python scripts/generate_agents_md.py` and repeat with `--check`.
+
 ## When I'm Invoked
 
-**Automatically** (SessionStart hook):
+**Only with a separately configured SessionStart hook** (the tracked settings register a Bash PreToolUse hook only):
 - Beginning of each Claude Code session
 - Checks git changes since last update
 - Silent if no significant changes
@@ -120,13 +124,13 @@ I invoke the `claude-md-enhancer` skill to:
 - I use minimal tokens (haiku model)
 
 **Coordination**:
-- SessionStart: Check changes → silent exit if none
+- If invoked at SessionStart: Check changes → silent exit if none
 - Post-milestone: Wait for completion signal → update
 - Manual: Immediate response when invoked
 
 ## Example Usage
 
-### Automatic (SessionStart)
+### Example with a separately configured SessionStart hook
 
 ```bash
 # Session starts
@@ -237,21 +241,9 @@ mkdir -p .claude/agents
 cp generated-agents/claude-md-guardian.md .claude/agents/
 ```
 
-### Option 3: With SessionStart Hook
+### Option 3: With a SessionStart hook
 
-```json
-{
-  "hooks": {
-    "SessionStart": {
-      "command": "echo 'Session started - checking CLAUDE.md updates'",
-      "timeout": 5000,
-      "description": "Trigger claude-md-guardian to check for CLAUDE.md updates"
-    }
-  }
-}
-```
-
-**Note**: The hook triggers awareness, but I only update if changes detected.
+Verify that the local hook actually invokes the agent. A command that only prints a reminder does not run the check.
 
 ## When NOT to Invoke Me
 
