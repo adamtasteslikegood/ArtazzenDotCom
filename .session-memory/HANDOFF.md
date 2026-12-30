@@ -1,10 +1,10 @@
 # Handoff
 
-## 2026-12-29 · Artazzen guidance and Confluence
+## 2026-12-30 · Artazzen guidance and Confluence
 
-On `docs/artazzen-atlassian` from `dev` at `d178d1a`, the user requested updated agent instructions and a Confluence space linked to [ART](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34). Follow [Atlassian access](../CLAUDE.md#atlassian) each session. The Artazzen grant, local project credentials and browser were unavailable during setup. Confluence `ART` is a candidate only.
+On `docs/artazzen-atlassian` from `dev` at `d178d1a`, updated the [agent guidance](../CLAUDE.md#atlassian) and published [ArtaZzen](https://artazzen-dev.atlassian.net/wiki/spaces/ART). The new grant covers Jira and Confluence. The local credential fallback remains optional. The [ART board](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) has a shortcut in Confluence and Jira work items link back to the live docs.
 
-Next, verify access to `artazzen-dev.atlassian.net` and check Jira Docs and existing Confluence spaces before creating anything. Confirm the space link, page tree and Jira work items, then refresh the provisional references and regenerate `AGENTS.md`.
+Next, check the Jira project's Docs tab when browser access is available. If unlinked, connect the existing ArtaZzen space. Preserve any other connection and avoid creating duplicate content. See [agent guidance audit](../docs/agent-guidance-reconciliation-plan.md) for unresolved documentation discrepancies.
 
 ## 2026-12-26 · Artazzen search and chat
 

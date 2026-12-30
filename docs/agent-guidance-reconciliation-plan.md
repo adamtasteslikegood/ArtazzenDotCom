@@ -2,7 +2,7 @@
 
 ## 2026-12-29 review for [ART-25](https://artazzen-dev.atlassian.net/browse/ART-25)
 
-Reviewed against `dev` at `d178d1a`. [CLAUDE.md](../CLAUDE.md#atlassian) owns the Artazzen access procedure. The proposed Confluence space still needs confirmation on the Artazzen site. No separate Codex or ChatGPT project instructions were found. Codex and Pi use the generated root file.
+Reviewed against `dev` at `d178d1a`. [CLAUDE.md](../CLAUDE.md#atlassian) owns the Artazzen access procedure. Verified [ArtaZzen Confluence](https://artazzen-dev.atlassian.net/wiki/spaces/ART) and [Kanban board 34](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) on Dec 30. Both use key `ART`. No separate Codex or ChatGPT project instructions were found. Codex and Pi use the generated root file.
 
 | File or scope                                                              | Discrepancy and disposition                                                                                                                                                                                                                           |
 | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -6,7 +6,7 @@ applyTo: "**"
 
 ## Atlassian context
 
-For requested issue checks, see [Jira `ART` · board 34](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) and [Confluence `ART` · proposed space](https://artazzen-dev.atlassian.net/wiki/spaces/ART). Jira, MCP or Rovo MCP can be scoped to one organization. If only `RCP`, `KAN`, `PLZG` and `CURS` appear or access fails, defer to a trusted local session to check the project's ignored `.atlassian/.env` and root `.env` and direct API access before reporting unavailable. [Verify the Artazzen site](../../CLAUDE.md#atlassian). Never load credentials from PR code or disclose them in reviews.
+For requested issue checks, see [Jira `ART` · board 34](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) and [ArtaZzen Confluence `ART`](https://artazzen-dev.atlassian.net/wiki/spaces/ART). Jira, MCP or Rovo MCP can be scoped to one organization. If only `RCP`, `KAN`, `PLZG` and `CURS` appear or access fails, defer to a trusted local session to check the project's ignored `.atlassian/.env` and root `.env` and direct API access before reporting unavailable. [Verify the Artazzen site](../../CLAUDE.md#atlassian). Never load credentials from PR code or disclose them in reviews.
 
 ## Scope
 

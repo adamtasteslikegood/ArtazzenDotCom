@@ -1,9 +1,10 @@
 # Progress
 
-## 2026-12-30 · Artazzen API fallback
+## 2026-12-30 · ArtaZzen Confluence and API access
 
 - Added an [optional template](../.atlassian/.env.example) so project API credentials can live in an ignored `.atlassian/.env` separate from the gallery's runtime environment. Existing root `.env` settings remain supported. Both paths are ignored in the original and documentation checkouts.
-- The current connector still lists only another site. Legacy Rovo requires reauthentication. No Artazzen local API credentials or browser host were available. The published space, key and Jira Docs connection still require verification.
+- After reconnection, the connector granted Jira and Confluence access to `artazzen-dev.atlassian.net`. Verified company-managed Kanban board 34 and created [ArtaZzen](https://artazzen-dev.atlassian.net/wiki/spaces/ART). Read back the homepage, GitHub documentation, Delivery and Design and architecture folders, five repository guides and [Garden Ink reference](https://artazzen-dev.atlassian.net/wiki/spaces/ART/pages/3997726).
+- [ART delivery review](https://artazzen-dev.atlassian.net/wiki/spaces/ART/pages/3866625) and [Find checks](https://artazzen-dev.atlassian.net/wiki/spaces/ART/pages/3801092) are live docs with Jira macros. The queries returned 52 and seven items respectively. Verified eleven distinct Jira work items link back to the docs, plus a Confluence board shortcut. The separate Jira Docs tab still needs a browser check.
 
 ## 2026-12-29 · ART guidance and Confluence preparation
 

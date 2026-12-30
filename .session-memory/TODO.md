@@ -2,7 +2,7 @@
 
 ## Current
 
-- [ ] Once Artazzen access is restored, verify or create the ArtaZzen space, link it in Jira ART Docs and publish the GitHub documentation, Garden Ink reference and Jira live docs. Verify the key and URL in each agent entry point.
+- [ ] Check the [ART board](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) Docs tab for a project-level link to [ArtaZzen](https://artazzen-dev.atlassian.net/wiki/spaces/ART). The connector supports issue links but did not expose the Docs setting.
 
 - [ ] Compare the [ART-5 prototype](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/354) with [Garden Ink](https://app.paper.design/file/01M9T7CTWE8Q61TPF71PNCDW2V/Pa6) at 320px and 1600px. Review Cloudflare evidence for approval checks, chat history and result metadata before replying. Recheck the saved picks, CI, hosting and browser access before publishing.
 
