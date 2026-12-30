@@ -7,6 +7,7 @@
 - Verified the Find palette on [Paper page 09](https://app.paper.design/file/01M9T7CTWE8Q61TPF71PNCDW2V/Pa6). The connector did not grant the Artazzen site. No Confluence creation, Jira link or theme was verified.
 - Prepared `ArtaZzen-Confluence.zip` outside the repo with a homepage, five GitHub guides, two Jira review drafts and the design reference. Verified the archive, repository links and two ART query definitions offline. The [guidance audit](../docs/agent-guidance-reconciliation-plan.md) records remaining review-policy and design discrepancies.
 - Moved the gallery architecture reference to an import after the Claude validator flagged the entry point length. Verified generation, formatting and the complete inlined reference.
+- Checked the Atlassian content format guide and added native HTML fragments to the local package in `confluence-drafts.json`. Confirmed two Jira query macros and 11 distinct issue targets offline. The Find UI uses ART-5. ART-6 compares Paper boards 06–08 with the edge roadmap. The gallery publishes on **Approve & Save**. The edge guide now covers both cache warm-up orders. Recheck the space instructions and published links once signed in.
 
 ## 2026-12-26 · Cloudflare AI Search UI
 
