@@ -135,6 +135,7 @@ send.onkeydown = (event) => {
     event.preventDefault();
   }
 };
+
 send.onclick = (event) => {
   if (!pending) return;
   // Restoring the submit type below must not submit the same click.
@@ -327,3 +328,10 @@ form.onsubmit = async (event) => {
     }
   }
 };
+
+// A missing or failed script must not leave a form that falls back to GET.
+for (const control of document.querySelectorAll("[data-preview-control]")) {
+  control.disabled = false;
+}
+const fallback = $("#preview-fallback");
+if (fallback) fallback.hidden = true;
