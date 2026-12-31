@@ -26,6 +26,8 @@ Track all three files alongside work or in dedicated planning commits under the 
 
 ## Atlassian
 
+Open the **Docs** tab on the ART board to reach the linked ArtaZzen space. An empty connector graph result alone is insufficient reason to relink it.
+
 Use `https://artazzen-dev.atlassian.net` for [Jira `ART` · board 34](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) and [ArtaZzen Confluence `ART`](https://artazzen-dev.atlassian.net/wiki/spaces/ART). Jira is the company-managed Artazzen.com Kanban project. Leave the older `ARTZN` project alone. See [GitHub documentation](https://artazzen-dev.atlassian.net/wiki/spaces/ART/folder/3768321), [ART delivery review](https://artazzen-dev.atlassian.net/wiki/spaces/ART/pages/3866625) and [Find release checks](https://artazzen-dev.atlassian.net/wiki/spaces/ART/pages/3801092).
 
 1. For requested Jira or Confluence work, select this exact site in the Atlassian/Jira connector, MCP or Rovo MCP. A connection may expose only one organization at a time. Seeing only `RCP`, `KAN`, `PLZG` and `CURS` suggests a different site. Never substitute its cloud ID or write there.
