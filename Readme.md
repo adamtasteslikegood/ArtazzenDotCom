@@ -214,10 +214,11 @@ uvicorn main:app --reload --env-file .env     # Start dev server with local env
 pytest                                       # Run test suite
 python manage_sidecars.py validate           # Validate sidecar JSON
 
-# Local API probes (curl prompts for the password, upload writes a test image)
-curl --user "${ADMIN_USERNAME:-admin}" http://127.0.0.1:8000/admin/api/new-files
-curl --user "${ADMIN_USERNAME:-admin}" -F "files=@image.jpg" http://127.0.0.1:8000/admin/upload
-curl --user "${ADMIN_USERNAME:-admin}" http://127.0.0.1:8000/admin/config
+# Local API probes: replace admin if the server uses a different ADMIN_USERNAME.
+# Curl prompts for the password. The upload writes a test image.
+curl --user admin http://127.0.0.1:8000/admin/api/new-files
+curl --user admin -F "files=@image.jpg" http://127.0.0.1:8000/admin/upload
+curl --user admin http://127.0.0.1:8000/admin/config
 
 # Branch management
 bash scripts/ahead-behind.sh                 # Branch divergence vs default

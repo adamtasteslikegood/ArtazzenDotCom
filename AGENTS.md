@@ -40,7 +40,56 @@ Use `https://artazzen-dev.atlassian.net` for [Jira `ART` · board 34](https://ar
 
 Use Quick Start, the [gallery architecture](docs/gallery-architecture.md) and Testing below. Start at `app/factory.py` for gallery wiring. The separate print service has its own [upscaler instructions](services/upscaler/README.md). Use the repo's virtual environment and run `python scripts/generate_agents_md.py` after editing `CLAUDE.md` or its imports, then repeat with `--check`.
 
+For pull requests and releases, see the [CI workflow](.github/workflows/ci.yml) and the complete [release checklist](BRANCHING_STRATEGY.md#release-process).
+
 Pi skills use `/skill:name` when installed. Neither onboarding skill is required to resume. Optional `.pi/memory/` notes are local to Pi, not automatically loaded; never keep shared context only there.
+
+## Quick Start
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+test -e .env || cp .env.example .env   # set ADMIN_PASSWORD locally, preserve existing credentials
+uvicorn main:app --reload --env-file .env
+```
+
+Gallery: `http://127.0.0.1:8000/` | Admin: `http://127.0.0.1:8000/admin`
+
+## Tech Stack
+
+- **Runtime**: Python 3.11+, FastAPI, Uvicorn
+- **Templating**: Jinja2
+- **Image processing**: Pillow
+- **Validation**: jsonschema, Pydantic
+- **HTTP client**: httpx (for AI API calls)
+- **Monitoring**: Sentry SDK is pinned. The gallery does not initialize it.
+- **Testing**: pytest, pytest-asyncio, Playwright
+- **Deployment**: Procfile-based (Heroku/Railway style)
+
+## Development Rules
+
+- Application code lives in the `app/` package (see Architecture); `main.py` stays a thin entrypoint/shim. Put new code in the module that owns its layer.
+- Sidecar JSON must validate against `ImageSidecar.schema.json`. Run `python manage_sidecars.py validate` after schema changes (also validates the curation registries).
+- `Static/` is capital-S everywhere; FastAPI mounts it at `/static`.
+- Templates use the Techno-Botanical design system from `DESIGN.md`.
+- Python: PEP 8, type hints, `logging.getLogger(__name__)`.
+
+## Testing
+
+```bash
+pytest                    # Run test suite
+python manage_sidecars.py validate  # Validate all sidecars
+```
+
+Manual verification on a local instance: replace `admin` with the server's configured `ADMIN_USERNAME` if it differs. Curl prompts for the password. The upload writes a test image.
+
+```bash
+curl --user admin http://127.0.0.1:8000/admin/api/new-files
+curl --user admin -F "files=@image.jpg" http://127.0.0.1:8000/admin/upload
+curl --user admin http://127.0.0.1:8000/admin/config
+```
+
+<!-- Keep Quick Start, Testing and workflow links before the long imports. -->
 
 <!-- Inlined from docs/agent-handbook.md -->
 
@@ -85,7 +134,7 @@ For requested Atlassian work, use [Jira `ART` · board 34](https://artazzen-dev.
 - Python ≥3.11 required (virtual env: `python -m venv .venv` → `source .venv/bin/activate`).
 - Install dependencies with `pip install -r requirements.txt`.
 - Set `ADMIN_PASSWORD` in the ignored local `.env`, start `uvicorn main:app --reload --env-file .env` and visit `http://127.0.0.1:8000/`.
-- Local admin probes require HTTP Basic authentication. Use `curl --user "${ADMIN_USERNAME:-admin}" http://127.0.0.1:8000/admin/api/new-files` and enter the password at the prompt. See **Testing** in `CLAUDE.md` for the upload and config checks.
+- Local admin probes require HTTP Basic authentication. Use `curl --user admin http://127.0.0.1:8000/admin/api/new-files`, replacing `admin` if the server uses a different `ADMIN_USERNAME`. Enter the password at the prompt. See **Testing** in `CLAUDE.md` for the upload and config checks.
 - Sidecar management CLI: `python manage_sidecars.py validate`.
 
 ## Testing & Quality
@@ -507,18 +556,6 @@ The CI push trigger also covers `feature/**`. For the usual `feat/`, `fix/`, `do
 | `release`      | Push to main         | Auto-create git tag + GitHub release            |
 
 <!-- End of BRANCHING_STRATEGY.md -->
-
-## Quick Start
-
-```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-test -e .env || cp .env.example .env   # set ADMIN_PASSWORD locally, preserve existing credentials
-uvicorn main:app --reload --env-file .env
-```
-
-Gallery: `http://127.0.0.1:8000/` | Admin: `http://127.0.0.1:8000/admin`
-
 <!-- Inlined from docs/gallery-architecture.md -->
 
 ## Architecture
@@ -607,40 +644,6 @@ Layering (no cycles): `config → sidecars → media → ai_metadata → curatio
 | `/admin/ai/regenerate`         | POST     | AI regeneration (supports `fields`, `force`, `preview`)  |
 
 <!-- End of docs/gallery-architecture.md -->
-
-## Tech Stack
-
-- **Runtime**: Python 3.11+, FastAPI, Uvicorn
-- **Templating**: Jinja2
-- **Image processing**: Pillow
-- **Validation**: jsonschema, Pydantic
-- **HTTP client**: httpx (for AI API calls)
-- **Monitoring**: Sentry SDK is pinned. The gallery does not initialize it.
-- **Testing**: pytest, pytest-asyncio, Playwright
-- **Deployment**: Procfile-based (Heroku/Railway style)
-
-## Development Rules
-
-- Application code lives in the `app/` package (see Architecture); `main.py` stays a thin entrypoint/shim. Put new code in the module that owns its layer.
-- Sidecar JSON must validate against `ImageSidecar.schema.json`. Run `python manage_sidecars.py validate` after schema changes (also validates the curation registries).
-- `Static/` is capital-S everywhere; FastAPI mounts it at `/static`.
-- Templates use the Techno-Botanical design system from `DESIGN.md`.
-- Python: PEP 8, type hints, `logging.getLogger(__name__)`.
-
-## Testing
-
-```bash
-pytest                    # Run test suite
-python manage_sidecars.py validate  # Validate all sidecars
-```
-
-Manual verification on a local instance (curl prompts for the admin password, upload writes a test image):
-
-```bash
-curl --user "${ADMIN_USERNAME:-admin}" http://127.0.0.1:8000/admin/api/new-files
-curl --user "${ADMIN_USERNAME:-admin}" -F "files=@image.jpg" http://127.0.0.1:8000/admin/upload
-curl --user "${ADMIN_USERNAME:-admin}" http://127.0.0.1:8000/admin/config
-```
 
 ## Git Workflow
 

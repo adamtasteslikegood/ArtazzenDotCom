@@ -39,7 +39,7 @@ For requested Atlassian work, use [Jira `ART` · board 34](https://artazzen-dev.
 - Python ≥3.11 required (virtual env: `python -m venv .venv` → `source .venv/bin/activate`).
 - Install dependencies with `pip install -r requirements.txt`.
 - Set `ADMIN_PASSWORD` in the ignored local `.env`, start `uvicorn main:app --reload --env-file .env` and visit `http://127.0.0.1:8000/`.
-- Local admin probes require HTTP Basic authentication. Use `curl --user "${ADMIN_USERNAME:-admin}" http://127.0.0.1:8000/admin/api/new-files` and enter the password at the prompt. See **Testing** in `CLAUDE.md` for the upload and config checks.
+- Local admin probes require HTTP Basic authentication. Use `curl --user admin http://127.0.0.1:8000/admin/api/new-files`, replacing `admin` if the server uses a different `ADMIN_USERNAME`. Enter the password at the prompt. See **Testing** in `CLAUDE.md` for the upload and config checks.
 - Sidecar management CLI: `python manage_sidecars.py validate`.
 
 ## Testing & Quality

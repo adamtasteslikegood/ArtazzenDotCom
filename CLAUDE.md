@@ -32,11 +32,9 @@ Use `https://artazzen-dev.atlassian.net` for [Jira `ART` · board 34](https://ar
 
 Use Quick Start, the [gallery architecture](docs/gallery-architecture.md) and Testing below. Start at `app/factory.py` for gallery wiring. The separate print service has its own [upscaler instructions](services/upscaler/README.md). Use the repo's virtual environment and run `python scripts/generate_agents_md.py` after editing `CLAUDE.md` or its imports, then repeat with `--check`.
 
-Pi skills use `/skill:name` when installed. Neither onboarding skill is required to resume. Optional `.pi/memory/` notes are local to Pi, not automatically loaded; never keep shared context only there.
+For pull requests and releases, see the [CI workflow](.github/workflows/ci.yml) and the complete [release checklist](BRANCHING_STRATEGY.md#release-process).
 
-@docs/agent-handbook.md
-@DESIGN.md
-@BRANCHING_STRATEGY.md
+Pi skills use `/skill:name` when installed. Neither onboarding skill is required to resume. Optional `.pi/memory/` notes are local to Pi, not automatically loaded; never keep shared context only there.
 
 ## Quick Start
 
@@ -48,8 +46,6 @@ uvicorn main:app --reload --env-file .env
 ```
 
 Gallery: `http://127.0.0.1:8000/` | Admin: `http://127.0.0.1:8000/admin`
-
-@docs/gallery-architecture.md
 
 ## Tech Stack
 
@@ -77,13 +73,20 @@ pytest                    # Run test suite
 python manage_sidecars.py validate  # Validate all sidecars
 ```
 
-Manual verification on a local instance (curl prompts for the admin password, upload writes a test image):
+Manual verification on a local instance: replace `admin` with the server's configured `ADMIN_USERNAME` if it differs. Curl prompts for the password. The upload writes a test image.
 
 ```bash
-curl --user "${ADMIN_USERNAME:-admin}" http://127.0.0.1:8000/admin/api/new-files
-curl --user "${ADMIN_USERNAME:-admin}" -F "files=@image.jpg" http://127.0.0.1:8000/admin/upload
-curl --user "${ADMIN_USERNAME:-admin}" http://127.0.0.1:8000/admin/config
+curl --user admin http://127.0.0.1:8000/admin/api/new-files
+curl --user admin -F "files=@image.jpg" http://127.0.0.1:8000/admin/upload
+curl --user admin http://127.0.0.1:8000/admin/config
 ```
+
+<!-- Keep Quick Start, Testing and workflow links before the long imports. -->
+
+@docs/agent-handbook.md
+@DESIGN.md
+@BRANCHING_STRATEGY.md
+@docs/gallery-architecture.md
 
 ## Git Workflow
 
