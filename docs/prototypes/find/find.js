@@ -9,46 +9,54 @@ const form = $("#composer");
 const send = $("#send");
 const statusLine = $("#status");
 
-// A snapshot of public thumbnails keeps the opening view free of AI requests.
-const picks = [
-  ["Ghost Pipe", "IMG_0043.jpeg", "vaa0083014a", "Sculptural yellow blooms and dark leaves against red"],
-  ["Dreaming in Italian", "capture-FA5F05D1-780B-4467-B8E1-F1F85AED982C.jpeg", "v90829a45b5", "Pools of midnight blue ringed with rippling bands of color"],
-  ["Tulip Kiss", "capture-72EFB4B7-B83C-4714-9AA1-576713BB853B.jpeg", "vc06a2f1337", "A fuchsia tulip against a garden of cobalt and violet"],
-  ["Chromatic Branches", "capture-1C87D894-E399-437E-B9EC-1FD608B65536.jpeg", "vfd1a4894ea", "Black branches dividing a mosaic of vivid yellow, red and blue"],
-  ["Tulips by the Sea", "IMG_0032.jpeg", "v35bef28cd1", "Red tulips silhouetted against sea and sky"],
-  ["Horsetail Ancestors", "CC18A0CB-EB34-4F9C-AC4E-992EA3180CFB.jpeg", "v0c9c77f5c3", "Bands of green, red and violet on tall horsetail stalks"],
-  ["Voltaic Vortex", "capture-1B5151C8-2F2E-4D1D-8221-54163B168E4A.jpeg", "vc5dfb29a5e", "A whirl of pink and vermilion around an orange center"],
-  ["Sunlit Stems Against Blue", "IMG_0029.jpeg", "v4ba4897b84", "Angular pale stems and golden blooms on electric blue"],
-].map(([title, file, version, alt]) => ({
-  title, alt, href: gallery + "/artwork/" + file,
-  image: gallery + "/images/" + version + "/.derived/" + file + ".480.webp",
-}));
-
-function card({ title, href, image, alt }) {
+function card({ title, href, image, alt, opening = false }) {
   const link = $("#card").content.firstElementChild.cloneNode(true);
   link.href = href;
   link.querySelector(".caption span").textContent = title;
   const img = link.querySelector("img");
   img.alt = alt || title;
-  const unavailable = () => img.replaceWith("Image unavailable");
+  const unavailable = () => {
+    if (opening) {
+      const message = document.createElement("span");
+      message.textContent = "Artwork unavailable";
+      link.replaceWith(message);
+    } else {
+      img.replaceWith("Image unavailable");
+    }
+  };
   img.onerror = unavailable;
   if (image) img.src = image;
   else unavailable();
   return link;
 }
 
-function showPicks(works) {
-  $("#picks .works").replaceChildren(...works.map(card));
-}
-showPicks(picks.slice(0, 4));
-$("#shuffle").onclick = () => {
-  const others = picks.filter((work) => !$("#picks a[href='" + work.href + "']"));
-  const next = [];
-  while (next.length < 4) {
-    next.push(others.splice(Math.floor(Math.random() * others.length), 1)[0]);
+const shuffle = $("#shuffle");
+async function loadPicks() {
+  const grid = $("#picks .works");
+  shuffle.disabled = true;
+  grid.replaceChildren();
+  grid.setAttribute("aria-busy", "true");
+  try {
+    const response = await fetch("/picks", {
+      headers: { "X-Find-Preview": "1" },
+      credentials: "omit",
+      cache: "no-store",
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!response.ok) throw new Error("Gallery unavailable");
+    const picks = await response.json();
+    if (!picks.length) throw new Error("Empty gallery");
+    grid.replaceChildren(...picks.map((work) => card({ ...work, opening: true })));
+  } catch {
+    const message = document.createElement("p");
+    message.textContent = "No picks available. Try Shuffle again or visit the gallery.";
+    grid.replaceChildren(message);
+  } finally {
+    grid.removeAttribute("aria-busy");
+    shuffle.disabled = false;
   }
-  showPicks(next);
-};
+}
+shuffle.onclick = loadPicks;
 
 let chat = false;
 let pending = null;
@@ -67,7 +75,7 @@ $("#theme").onclick = () => changeTheme(!document.documentElement.classList.cont
 
 function suggestions() {
   const prompts = chat
-    ? ["What inspired Tulip Kiss?", "Which works feel calm?"]
+    ? ["Which works feature tulips?", "Which works feel calm?"]
     : ["Golden blooms", "Deep blues", "Geometric forms"];
   $("#suggestions").replaceChildren(...prompts.map((prompt) => {
     const button = document.createElement("button");
@@ -102,7 +110,7 @@ function render() {
   $("#title").firstChild.nodeValue = chat ? "Ask Artazzen" : "Find art";
   $("#thread").hidden = !talking;
   $("#results").hidden = !results;
-  $("#picks").hidden = talking || results || !!pending;
+  $("#picks").hidden = location.origin !== previewOrigin || talking || results || !!pending;
   $("#suggestions").hidden = talking || results || !!pending;
   $("#composer label use").setAttribute("href", chat ? "#bubble" : "#magnifier");
   $("#composer label span").textContent = chat ? "Ask Artazzen" : "Search the gallery";
@@ -335,3 +343,4 @@ for (const control of document.querySelectorAll("[data-preview-control]")) {
 }
 const fallback = $("#preview-fallback");
 if (fallback) fallback.hidden = true;
+if (location.origin === previewOrigin) loadPicks();

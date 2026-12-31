@@ -10,12 +10,16 @@ From the root of this worktree, with the gallery requirements installed, run
 python docs/prototypes/find/preview.py
 ```
 
-Open [the preview](http://127.0.0.1:8743/). Opening the HTML file directly only previews the layout. The page loads public artwork thumbnails and web fonts. The four opening picks rotate through a snapshot of eight public works. They may become stale as the catalog changes.
+Open [the preview](http://127.0.0.1:8743/). Opening the HTML file directly only previews the layout. The page loads public artwork thumbnails and web fonts.
+
+On startup and Shuffle, the loopback-only `GET /picks` handler reads the public gallery and checks up to four randomly selected artwork pages. It only returns entries with a matching thumbnail and a successful HTML detail response. Missing thumbnails lose their link and caption. An unavailable gallery leaves search and chat usable. Opening the page sends no AI Search requests.
+
+This is a monitored development preview. Public gallery responses can be cached. A working detail link cannot establish current publication approval. [ART-9 / #363](https://github.com/adamtasteslikegood/ArtazzenDotCom/issues/363) tracks the release checks for withdrawn artwork, indexed results and prior chat turns. Keep the preview on loopback.
 
 ## Review the two flows
 
 - **Search** — Pick “Golden blooms” or type a subject. Each card links to an artwork page. Multiple chunks from the same URL produce one card. Results follow Cloudflare's ranking and exclude non-artwork pages.
-- **Chat** — Ask “What colors appear in Tulip Kiss?” and follow up with “Which other works share those colors?” Each answer shows up to three related works with an option to expand. These are retrieved pages, not verified citations for individual claims.
+- **Chat** — Ask “Which works feature tulips?” and follow up with “What colors do they share?” Each answer shows up to three related works with an option to expand. These are retrieved pages, not verified citations for individual claims.
 - **Switch modes** — Check that search results, questions and drafts survive switching. New chat resets the conversation. Reloading drops the page state.
 - **Check the layout** — Try a phone width, switch themes and navigate with the keyboard. Each work should open the public gallery in a new tab.
 
