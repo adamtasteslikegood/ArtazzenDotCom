@@ -193,6 +193,7 @@ svg {
 
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 36px 0 20px; }
 .section-head button { font-size: 15px; flex: none; }
+#shuffle[aria-disabled="true"] { cursor: progress; color: var(--muted); text-decoration: none; }
 #result-title { overflow-wrap: anywhere; }
 .works { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 32px 22px; }
 .work { display: block; animation: bloom 400ms ease-out; }

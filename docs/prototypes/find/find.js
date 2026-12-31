@@ -32,8 +32,9 @@ function card({ title, href, image, alt, opening = false }) {
 
 const shuffle = $("#shuffle");
 async function loadPicks() {
+  if (shuffle.getAttribute("aria-disabled") === "true") return;
   const grid = $("#picks .works");
-  shuffle.disabled = true;
+  shuffle.setAttribute("aria-disabled", "true");
   grid.replaceChildren();
   grid.setAttribute("aria-busy", "true");
   try {
@@ -53,7 +54,7 @@ async function loadPicks() {
     grid.replaceChildren(message);
   } finally {
     grid.removeAttribute("aria-busy");
-    shuffle.disabled = false;
+    shuffle.removeAttribute("aria-disabled");
   }
 }
 shuffle.onclick = loadPicks;

@@ -200,6 +200,23 @@ def test_shuffle_drops_old_picks_and_failed_thumbnails(page: Page) -> None:
     expect(page.locator("#query")).to_be_enabled()
 
 
+def test_shuffle_keeps_focus_and_ignores_repeat_activation(page: Page) -> None:
+    page.goto("/")
+    expect(page.locator("#picks .works")).to_contain_text("No picks available")
+    shuffle = page.locator("#shuffle")
+    requests = []
+    page.route("/picks", lambda route: requests.append(route))
+    with page.expect_request("/picks"):
+        shuffle.press("Enter")
+    expect(shuffle).to_be_focused(timeout=1000)
+    expect(shuffle).to_have_attribute("aria-disabled", "true")
+    page.keyboard.press("Enter")
+    requests[0].fulfill(json=[])
+    expect(shuffle).to_be_enabled()
+    expect(shuffle).to_be_focused()
+    assert len(requests) == 1
+
+
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_masthead_keeps_controls_clear_with_a_scrollbar(page: Page, theme: str) -> None:
     page.emulate_media(color_scheme=theme)
