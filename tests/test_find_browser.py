@@ -170,3 +170,31 @@ def test_missing_script_leaves_disabled_controls_and_gallery_link(page: Page) ->
     expect(page.locator("#query")).not_to_have_attribute("name", "query")
     expect(page.locator("#send")).to_be_disabled()
     expect(page.locator("#preview-fallback a")).to_be_visible()
+
+
+def test_shuffle_drops_old_picks_and_failed_thumbnails(page: Page) -> None:
+    good = {
+        "title": "Blue study",
+        "href": "https://artazzen.com/artwork/blue.jpg",
+        "image": "https://artazzen.com/images/blue.webp",
+    }
+    failed = {
+        "title": "Missing work",
+        "href": "https://artazzen.com/artwork/missing.jpg",
+        "image": "https://artazzen.com/images/missing.webp",
+    }
+    page.route(good["image"], lambda route: route.fulfill(path=FIND / "blooms.png"))
+    page.route(failed["image"], lambda route: route.fulfill(status=404))
+    page.route("/picks", lambda route: route.fulfill(status=502))
+    page.route("/picks", lambda route: route.fulfill(json=[good, failed]), times=1)
+    page.goto("/")
+    grid = page.locator("#picks .works")
+    expect(grid).to_contain_text("Artwork unavailable")
+    expect(grid).not_to_contain_text(failed["title"])
+    expect(grid.get_by_role("link")).to_have_attribute("href", good["href"])
+    page.locator("#shuffle").click()
+    expect(grid).to_contain_text("No picks available")
+    expect(grid.get_by_role("link")).to_have_count(0)
+    expect(grid).not_to_contain_text(good["title"])
+    expect(page.locator("#shuffle")).to_be_enabled()
+    expect(page.locator("#query")).to_be_enabled()

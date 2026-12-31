@@ -31,6 +31,17 @@ The public search endpoint returned `result.chunks`. Chat returned top-level `ch
 
 During the preview check, browser preflights lacked `Access-Control-Allow-Origin`. The loopback server relays only `POST /search` and `POST /chat/completions` to `https://find.artazzen.art`. Before publishing, choose the UI origin and verify its browser access. The preview is separate from the production gallery and its API host.
 
+## Offline regression tests
+
+From the repository root, after installing the gallery requirements, run
+
+```sh
+python -m playwright install chromium
+python -m pytest -q tests/test_find_picks.py tests/test_find_browser.py
+```
+
+The tests serve the actual preview files in Chromium and intercept requests before they reach the network. They need no running server or Cloudflare credentials. CI installs Chromium before running pytest. A missing browser skips the browser cases only outside CI.
+
 ## Illustration
 
 The built-in imagegen tool produced [blooms.png](blooms.png) as decorative artwork. The gallery cards use the artist's existing public images.
