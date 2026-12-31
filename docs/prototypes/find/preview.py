@@ -38,19 +38,22 @@ class GalleryCards(HTMLParser):
         if tag != "img" or not self.href.startswith("/artwork/"):
             return
         title = (values.get("alt") or "").strip()
-        name = unquote(self.href.removeprefix("/artwork/"))
+        image = values.get("src") or ""
+        thumb = re.fullmatch(
+            r"/images/(?:v[0-9a-f]+/)?\.derived/([^/]+)\.480\.webp", image
+        )
+        if not thumb:
+            return
+        # Older gallery pages used raw filenames for links but quoted derivatives.
+        name = unquote(thumb[1])
+        target = self.href.removeprefix("/artwork/")
         if (
             not title
             or not name
             or name.startswith(".")
             or re.search(r"[/\\\x00-\x1f]", name)
+            or name not in (target, unquote(target))
         ):
-            return
-        image = values.get("src") or ""
-        thumb = re.fullmatch(
-            r"/images/(?:v[0-9a-f]+/)?\.derived/([^/]+)\.480\.webp", image
-        )
-        if not thumb or unquote(thumb[1]) != name:
             return
         href = GALLERY + "/artwork/" + quote(name, safe="")
         self.cards[href] = {"title": title, "href": href, "image": GALLERY + image}
