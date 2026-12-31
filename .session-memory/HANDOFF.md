@@ -1,10 +1,16 @@
 # Handoff
 
+## 2026-12-31 · Artazzen guidance and Confluence
+
+The [ART-25](https://artazzen-dev.atlassian.net/browse/ART-25) branch `docs/ART-25-artazzen-atlassian` starts from `dev` at `d178d1a`. It updates the [agent guidance](../CLAUDE.md#atlassian) for the published [ArtaZzen space](https://artazzen-dev.atlassian.net/wiki/spaces/ART). The connector covers Jira and Confluence. The local credential fallback remains optional. The [ART board](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) has a shortcut in Confluence and Jira work items link back to the live docs.
+
+The user confirmed that Jira's **Docs** tab links to ArtaZzen. The connector returned both resources and the live Jira macros but did not expose the tab setting. Use the existing connection. See the [agent guidance audit](../docs/agent-guidance-reconciliation-plan.md) for unrelated review and design discrepancies.
+
 ## 2026-12-26 · Artazzen search and chat
 
-The user asked to start designing the interface for [ART-5](https://artazzen-dev.atlassian.net/browse/ART-5). The connected Jira site doesn't include this board. Use the user's request and the confirmed public API for this pass.
+The user asked to start designing the interface for [ART-5](https://artazzen-dev.atlassian.net/browse/ART-5). The connector was scoped to another site during that session.
 
-Both branches were pushed. [Draft PR #354](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/354) carries the prototype on `feat/find-ui` from `dev` at `5cfd511`. The Jira updates and UI handoff travel separately on `docs/session-memory` in [PR #332](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/332). Neither PR was merged.
+[PR #354](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/354) carries the prototype on `feat/find-ui`. The Dec 29 review handoff reports six unresolved threads at `a08708f`. Compare the user's Cloudflare evidence before drafting replies. [PR #332](https://github.com/adamtasteslikegood/ArtazzenDotCom/pull/332) merged the Jira and UI handoff.
 
 The Artazzen.com design file is [Garden Ink · 09 · Find](https://app.paper.design/file/01M9T7CTWE8Q61TPF71PNCDW2V/Pa6). Compare the light and dark screens with the [preview README](https://github.com/adamtasteslikegood/ArtazzenDotCom/blob/feat/find-ui/docs/prototypes/find/README.md). Paper uses Archivo for the unavailable Clash Grotesk. Two saved picks at `175d0e3` returned 404, so the canvas uses current gallery works.
 

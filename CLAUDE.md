@@ -16,111 +16,36 @@ Keep about three sessions of history, up to five for short sessions. Use `~~supe
 
 Track all three files alongside work or in dedicated planning commits under the normal branch and authorization rules. Local saves alone cannot survive disk loss. Don't publish automatically. Reconcile both branches' useful context during merges rather than taking one side wholesale.
 
+## Atlassian
+
+Open the **Docs** tab on the ART board to reach the linked ArtaZzen space. An empty connector graph result alone is insufficient reason to relink it.
+
+Use `https://artazzen-dev.atlassian.net` for [Jira `ART` · board 34](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) and [ArtaZzen Confluence `ART`](https://artazzen-dev.atlassian.net/wiki/spaces/ART). Jira is the company-managed Artazzen.com Kanban project. Leave the older `ARTZN` project alone. See [GitHub documentation](https://artazzen-dev.atlassian.net/wiki/spaces/ART/folder/3768321), [ART delivery review](https://artazzen-dev.atlassian.net/wiki/spaces/ART/pages/3866625) and [Find release checks](https://artazzen-dev.atlassian.net/wiki/spaces/ART/pages/3801092).
+
+1. For requested Jira or Confluence work, select this exact site in the Atlassian/Jira connector, MCP or Rovo MCP. A connection may expose only one organization at a time. Seeing only `RCP`, `KAN`, `PLZG` and `CURS` suggests a different site. Never substitute its cloud ID or write there.
+2. Before reporting access unavailable, check Artazzen's ignored `.atlassian/.env` and existing root `.env` for site settings and direct API credentials. Check the trusted original checkout if the worktree lacks them. Treat values as data. Never source or overwrite the files, expose secrets in arguments, logs, issues, pages or commits, or load credentials in untrusted PR jobs.
+3. For new local setup, copy the [optional template](.atlassian/.env.example) to `.atlassian/.env` only if absent. This keeps credentials out of the gallery process. Skip profiles configured for another site. For [HTTP Basic authentication](https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/), prefer `ATLASSIAN_EMAIL` and the raw `ATLASSIAN_API_TOKEN` from the same profile. Choose `JIRA_API_TOKEN` or `CONFLUENCE_API_TOKEN` for the matching product if provided. If only `ATLASSIAN_BASIC_AUTH_B64` is configured, it already encodes `email:api_token`. Prefix it with `Basic ` once and protect it like the token.
+4. Verify the site before sending credentials. For an unscoped API token use the exact site above. For a [scoped token](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/) use `https://api.atlassian.com/ex/{jira|confluence}/{cloudId}` with the ID from this site's `/_edge/tenant_info`. Check access read-only with `GET /rest/api/3/project/ART` or `GET /wiki/api/v2/spaces?keys=ART` as appropriate. Confirm the returned key, name and site before any requested change. Check existing spaces and work items to avoid duplicates.
+5. If needed, try a signed-in Artazzen browser session. Report which site or permission is missing without exposing credentials. Ask for reconnection or local configuration, never a token in chat.
+
 ## Pi orientation
 
-Use the Quick Start, Architecture and Testing sections below. Start at `app/factory.py` for gallery wiring; the separate print service has its own [upscaler instructions](services/upscaler/README.md). Use the repo's virtual environment and run `python scripts/generate_agents_md.py` after editing this guidance in `CLAUDE.md`, then repeat with `--check`.
+Use Quick Start, the [gallery architecture](docs/gallery-architecture.md) and Testing below. Start at `app/factory.py` for gallery wiring. The separate print service has its own [upscaler instructions](services/upscaler/README.md). Use the repo's virtual environment and run `python scripts/generate_agents_md.py` after editing `CLAUDE.md` or its imports, then repeat with `--check`.
+
+For pull requests and releases, see the [CI workflow](.github/workflows/ci.yml) and the complete [release checklist](BRANCHING_STRATEGY.md#release-process).
 
 Pi skills use `/skill:name` when installed. Neither onboarding skill is required to resume. Optional `.pi/memory/` notes are local to Pi, not automatically loaded; never keep shared context only there.
-
-@docs/agent-handbook.md
-@DESIGN.md
-@BRANCHING_STRATEGY.md
 
 ## Quick Start
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env   # fill in ADMIN_PASSWORD + API keys
+test -e .env || cp .env.example .env   # set ADMIN_PASSWORD locally, preserve existing credentials
 uvicorn main:app --reload --env-file .env
 ```
 
 Gallery: `http://127.0.0.1:8000/` | Admin: `http://127.0.0.1:8000/admin`
-
-## Architecture
-
-Modular FastAPI app serving Jinja2 templates with on-disk image storage. `main.py` is the uvicorn entrypoint and compatibility shim; the application lives in the layered `app/` package.
-
-```
-main.py                  # Entrypoint + compat shim (uvicorn main:app)
-app/
-  config.py              # Paths, env, runtime AI config (single source of truth)
-  sidecars.py            # Schema, path safety, sidecar/metadata I/O
-  media.py               # Image URLs, cache headers, WebP derivatives, CDN purge
-  ai_metadata.py         # OpenAI prompt/request/populate pipeline
-  curation.py            # Collections + series registries, migration, dedup
-  watcher.py             # Event-driven pending index and artwork intake
-  seo.py                 # Canonical URLs, OG/Twitter context, JSON-LD builders
-  markdown.py            # Markdown versions of public pages (md4a)
-  security.py            # Basic auth dependency + security headers
-  routes_admin.py        # All /admin routes (APIRouter)
-  routes_public.py       # Gallery, artwork detail, collections (APIRouter)
-  factory.py             # create_app: lifespan, mounts, middleware, routers
-manage_sidecars.py       # CLI: validate/migrate sidecars + curation registries
-ImageSidecar.schema.json # Authoritative schema for per-image metadata
-ai_config/               # AI model catalog: models.json (prices, efforts), schema, README
-CollectionsRegistry.schema.json  # Schema for .curation/collections.json
-SeriesRegistry.schema.json       # Schema for .curation/series.json
-templates/               # Jinja2: base + base_admin, pages extend them
-Static/                  # Mounted at /static (preserve capital S)
-  css/                   # Stylesheets (Techno-Botanical design system)
-  images/                # Artwork files + co-located .json sidecars
-    .curation/           # collections.json + series.json registries
-artazzen-design-system/  # Design system spec and tokens
-scripts/                 # ahead-behind.sh, generate_agents_md.py, migrate_v2.py, migrate_v3.py,
-                         # seed_images.py + seed-env-images.sh (fill a PR environment's volume)
-.railway/                # Railway IaC (railway.ts): applied by hand, never read on deploy
-docs/agent-handbook.md   # Agent Handbook source (imported by CLAUDE.md via @)
-.claude/                 # Claude Code hooks + settings
-tests/test_main.py       # Pytest suite
-```
-
-### Generated Files
-
-- `AGENTS.md` — generated by `scripts/generate_agents_md.py` from `CLAUDE.md` + its `@`-imports. Never edit directly; run `python scripts/generate_agents_md.py` to regenerate or `--check` to validate.
-
-Layering (no cycles): `config → sidecars → media → ai_metadata → curation → watcher → seo → markdown/security/routes → factory → main`. Cross-module calls go through module attributes (e.g. `config.IMAGES_DIR`) so tests monkeypatch the defining module.
-
-### Key Concepts
-
-- **Image sidecars**: Every image in `Static/images/` has a co-located `.json` file conforming to `ImageSidecar.schema.json`. Required fields: `title`, `description`, `ai_generated`, `ai_details`, `status`, `detected_at`. These are the source of truth for artwork metadata.
-- **Collections (v3)**: Album-like groups. A sidecar's `collections` array of slugs is the authoritative membership record; collection metadata (title, description, `parent` for nesting, `cover`, `order`) lives in `IMAGES_DIR/.curation/collections.json`. The v2 `collection` string is deprecated but kept; `scripts/migrate_v3.py` (and app startup) migrate it.
-- **Series (v3)**: Ordered groups of related edits (usually stylized variants of one source photo) owned by exactly one collection and rendered inside that collection's page (`#series-{id}` anchors). The registry `IMAGES_DIR/.curation/series.json` is authoritative for membership and order; sidecar `series` arrays are mirrors that validation re-syncs (registry wins). On a collection page, an image that is both a direct member and in one of that collection's series renders only in the series strip.
-- **SEO metadata**: Every public page gets consistent metadata via `seo.build_context()`: page title, description (truncated to 160 chars), canonical URL (query-string-free, rooted at `SITE_URL`), Open Graph and Twitter Card tags, and optional JSON-LD (`VisualArtwork` for artwork pages, `BreadcrumbList` for artwork and collection pages). `/robots.txt` disallows `/admin`, advertises the sitemap and states `CONTENT_SIGNAL` as a `Content-Signal:` line; every response outside `/admin` carries the same value as a `Content-Signal` header (both omitted when the value is empty). `/sitemap.xml` is generated at request time using `xml.etree.ElementTree` and includes approved artworks (with an `<image:image>` entry only when the 1600 px WebP is fresh), non-empty collections (or collections with children), and `<lastmod>` timestamps from filesystem mtimes (UTC ISO-8601). Approval changes are reflected immediately without a rebuild. `/llms.txt` (`routes_public.llms_txt`) is generated at request time too, in the [llmstxt.org](https://llmstxt.org/) layout and with `media.page_headers()` like the sitemap: `GALLERY_TITLE` as the H1, a one-line summary, `## Collections`, `## Artworks` (approved only, with the caption as the note) and `## Optional` (`/`, `/collections`, `/join`). A collection is listed when its page shows approved artwork, directly or in a series, or a sub-collection's page does; a sub-collection is titled `Parent / Child`. A section with nothing to list is left out. Entries link to canonical page URLs under `SITE_URL`, and sidecar and registry text goes through `routes_public._markdown_text()` so it cannot become Markdown markup (a bare URL in a caption stays as written, and some readers link it). On data the shared loaders return, the route does not fail on a field of the wrong type, and it leaves out a collection whose own registry row or series is not shaped as its page needs, or whose id is used by more than one row, together with its sub-collections and the entry of its parent, whose page shows it (the parent's other sub-collections stay). It errs toward leaving out: the parent's entry goes even where its page would still render. A collection row that is not an object with a text id, or a series row that is not an object, leaves out every collection. This is as far as it goes: what the loaders themselves fail on fails here too, and pages can still fail on other malformed data (a sidecar whose `collections` is not a list, text that is not valid Unicode), so on such data an entry can lead to a page that fails. Make the readers in `app/curation.py` tolerant, not this route.
-- **Image delivery**: `app/media.py` owns every image URL. `/images` serves only fresh derivatives of **approved** works by default (anything else is 404, `no-store`). Only literal `PUBLIC_ORIGINALS=true` enables temporary direct access to approved originals during backfill. Use authenticated `/admin/image/{name}` for all original previews. URLs carry a version segment (`/images/v<token>/.derived/<name>`, token from inode, mtime, ctime and size) and are sent `immutable` for a year; an unversioned URL of an approved image gets one hour, and a stale token answers 308 to the current URL. Derivatives (480/1600/2560 px WebP for grids/detail/zoom, 1200 px JPEG for social cards; never upscaled, first frame for animations) live in `IMAGES_DIR/.derived/`, are built by intake after uploads/imports and during explicit backfill, and public pages use a placeholder while missing SEO images are omitted. Unapprove and delete purge the image's Cloudflare `Cache-Tag`. Build URLs with `media.add_urls()` / `media.list_artworks()` (public) or `media.admin_url()` (admin), never by hand.
-- **Page caching**: Public pages and `/sitemap.xml` are the same for every visitor. `media.page_headers()` sends them with `Cache-Control: public, max-age=0, s-maxage=604800` (`s-maxage=300` when purge is not configured) and one shared `Cache-Tag: pages`, so browsers always ask and the Cloudflare edge answers. `media.purge_pages()` drops every page from the edge: at startup, after every committed admin change (`Intake.changed`), after a registry write, after intake builds previews or AI fills an approved work, and on `POST /admin/reconcile`. It never blocks. Everything under `/admin` is `no-store`. Render a new public page with `routes_public._page()`, and call `media.purge_pages()` from new code that changes what public pages show.
-- **Markdown for agents**: The gallery, collections, artwork and join pages negotiate `GET` requests in `routes_public._page()`. Both representations vary on `Accept`. Only explicit `text/markdown` opts in (`q=0` refuses it); repeated field lines are combined. Markdown has `no-store`, no purge tag and the same site `Content-Signal` policy as HTML. It is never read from or written to an md4a store. `/admin`, errors, image delivery and discovery files are not converted.
-- **Conversion**: `app/markdown.py` uses the negotiator and HTML converter in `md4a._negotiation` from the `md4a-fastapi` release pinned in `requirements.txt`. The public middleware converts on the event loop and may serve stored bodies before the gallery checks approval. Keep page routes sync `def` so conversion runs in a worker thread; recheck the private imports, metadata and header tests on upgrades. Internal Markdown links and the frontmatter image stay on the request deployment, while HTML canonical and social metadata use `SITE_URL`. Text and image attributes are escaped; give links text or an `alt` so the converter keeps them. Add new page controls to `_STRIP_SELECTORS` alongside navigation, Previous/Next, zoom and the footer.
-- **Intake**: One background consumer processes affected artwork after committed admin mutations. Startup, changed AI settings and authenticated `POST /admin/reconcile` can discover out-of-band changes and recover unfinished work. No periodic scan or processing on reads. Catalog fields come from JSON, never embedded descriptions. See `Readme.md` → “When artwork is processed” for recovery and retry semantics.
-- **AI metadata**: Optional OpenAI integration generates titles/descriptions. Controlled via `/admin/config`.
-
-### Route Map
-
-| Path                           | Method   | Purpose                                                  |
-| ------------------------------ | -------- | -------------------------------------------------------- |
-| `/`                            | GET      | Public gallery                                           |
-| `/robots.txt`                  | GET      | SEO: robots.txt with sitemap directive                   |
-| `/sitemap.xml`                 | GET      | SEO: dynamic XML sitemap (approved artworks+collections) |
-| `/llms.txt`                    | GET      | Catalog index for AI agents (llmstxt.org layout)         |
-| `/artwork/{image_filename}`    | GET      | Single artwork detail                                    |
-| `/admin`                       | GET      | Admin dashboard                                          |
-| `/admin/review`                | GET      | Review queue                                             |
-| `/admin/review/{image_name}`   | GET      | Review specific image                                    |
-| `/admin/api/new-files`         | GET      | JSON: pending files                                      |
-| `/admin/reconcile`             | POST     | Queue a discovery pass after out-of-band volume changes  |
-| `/admin/image/{image_name}`    | GET      | Image of any status for the admin (`?w=480\|1600\|2560`) |
-| `/images/[v<token>/]{name}`    | GET      | Approved `.derived/` WebP and JPEG previews              |
-| `/admin/upload`                | POST     | Upload artwork                                           |
-| `/admin/import-path`           | POST     | Import from filesystem                                   |
-| `/admin/metadata/{image_name}` | POST     | Save image metadata                                      |
-| `/collections`                 | GET      | Collections index                                        |
-| `/collections/{slug}`          | GET      | Collection page (series strips + grid)                   |
-| `/join`                        | GET      | Join the Collective: membership pay link + support links |
-| `/admin/api/collections`       | GET/POST | Collections registry CRUD                                |
-| `/admin/api/series`            | GET/POST | Series registry CRUD                                     |
-| `/admin/config`                | GET/POST | AI config CRUD                                           |
-| `/admin/config/reset`          | POST     | Reset AI config                                          |
-| `/admin/ai/regenerate`         | POST     | AI regeneration (supports `fields`, `force`, `preview`)  |
 
 ## Tech Stack
 
@@ -129,7 +54,7 @@ Layering (no cycles): `config → sidecars → media → ai_metadata → curatio
 - **Image processing**: Pillow
 - **Validation**: jsonschema, Pydantic
 - **HTTP client**: httpx (for AI API calls)
-- **Monitoring**: Sentry SDK
+- **Monitoring**: Sentry SDK is pinned. The gallery does not initialize it.
 - **Testing**: pytest, pytest-asyncio, Playwright
 - **Deployment**: Procfile-based (Heroku/Railway style)
 
@@ -148,13 +73,20 @@ pytest                    # Run test suite
 python manage_sidecars.py validate  # Validate all sidecars
 ```
 
-Manual verification endpoints:
+Manual verification on a local instance: replace `admin` with the server's configured `ADMIN_USERNAME` if it differs. Curl prompts for the password. The upload writes a test image.
 
 ```bash
-curl http://127.0.0.1:8000/admin/api/new-files
-curl -F "files=@image.jpg" http://127.0.0.1:8000/admin/upload
-curl http://127.0.0.1:8000/admin/config
+curl --user admin http://127.0.0.1:8000/admin/api/new-files
+curl --user admin -F "files=@image.jpg" http://127.0.0.1:8000/admin/upload
+curl --user admin http://127.0.0.1:8000/admin/config
 ```
+
+<!-- Keep Quick Start, Testing and workflow links before the long imports. -->
+
+@docs/agent-handbook.md
+@DESIGN.md
+@BRANCHING_STRATEGY.md
+@docs/gallery-architecture.md
 
 ## Git Workflow
 
@@ -170,7 +102,7 @@ bash scripts/ahead-behind.sh --base dev  # compare against dev
 
 # Start a new feature branch from dev
 git checkout dev && git pull origin dev
-git checkout -b feature/my-thing dev
+git checkout -b feat/my-thing dev
 ```
 
 Always branch from `dev`, never from `main`. PRs target `dev`.
@@ -188,7 +120,7 @@ Direct pushes to `dev` and `main` are **blocked** by GitHub rulesets. All change
 3. **Request review** if needed; respond to every comment.
 4. **Read all review comments** — do not merge with unread feedback.
 5. **Fix requested changes**, push new commits, and reply to each thread.
-6. **Resolve all comment threads** (required on `main` by ruleset).
+6. **Resolve all comment threads** (required on both `dev` and `main`).
 7. **Merge** via rebase or merge commit (squash is not allowed by ruleset).
 
 ### Releasing to Production
@@ -200,7 +132,7 @@ Releases use semantic versioning (`X.Y.Z`) with GitHub tagged releases.
 3. **PR to `main`** — the `release-gate` CI check validates: valid semver in `VERSION`, incremental bump from `main`, fresh tag, CHANGELOG entry exists, `pyproject.toml` matches.
 4. **Merge** — on merge to `main`, the `release` workflow auto-creates a git tag (`vX.Y.Z`) and GitHub release with changelog notes.
 
-> **Manual step**: Add "Release gate / Validate version bump" to the `main` branch ruleset's required checks in GitHub settings to enforce gating.
+> The `main` ruleset requires the **Validate version bump** check.
 
 ## Deployment
 
@@ -293,9 +225,9 @@ Follow the four Karpathy principles for LLM-assisted coding:
 
 1. **Branch** from `dev` using the appropriate prefix (`feat/`, `fix/`, `docs/`, `chore/`).
 2. **Develop** incrementally — commit often with clear messages.
-3. **Validate** — run the CI checks locally before pushing:
+3. **Validate** — run these local checks before pushing. See [CI](.github/workflows/ci.yml) for the full set.
    ```bash
-   pytest tests/test_main.py -q                          # Tests
+   pytest tests/ -q                                       # Gallery tests
    python manage_sidecars.py validate                     # Sidecar JSON
    ruff check .                                           # Lint
    black --check --target-version py311 .                 # Format (Python)
@@ -313,15 +245,15 @@ When receiving code review or preparing to merge, use the GitHub API to read **a
 
 ```bash
 # Full review bodies (includes suppressed Copilot reviews)
-gh api repos/{owner}/{repo}/pulls/{number}/reviews \
+gh api --paginate repos/{owner}/{repo}/pulls/{number}/reviews \
   --jq '.[] | {user: .user.login, state: .state, body: .body}'
 
 # Inline review comments (file-level feedback)
-gh api repos/{owner}/{repo}/pulls/{number}/comments \
+gh api --paginate repos/{owner}/{repo}/pulls/{number}/comments \
   --jq '.[] | {user: .user.login, path: .path, body: .body}'
 
 # General PR comments (top-level discussion)
-gh api repos/{owner}/{repo}/issues/{number}/comments \
+gh api --paginate repos/{owner}/{repo}/issues/{number}/comments \
   --jq '.[] | {user: .user.login, body: .body}'
 ```
 
@@ -331,25 +263,7 @@ A deterministic PreToolUse hook (`.claude/hooks/pretooluse-pr-review-nudge.sh`) 
 
 ## Common Commands
 
-```bash
-# Development
-uvicorn main:app --reload --env-file .env     # Start dev server with local env
-pytest                                       # Run test suite
-python manage_sidecars.py validate           # Validate sidecar JSON
-
-# API probes
-curl http://127.0.0.1:8000/admin/api/new-files
-curl -F "files=@image.jpg" http://127.0.0.1:8000/admin/upload
-curl http://127.0.0.1:8000/admin/config
-
-# Branch management
-bash scripts/ahead-behind.sh                 # Branch divergence vs default
-bash scripts/ahead-behind.sh --base dev      # Branch divergence vs dev
-
-# Generated files
-python scripts/generate_agents_md.py         # Regenerate AGENTS.md from CLAUDE.md
-python scripts/generate_agents_md.py --check # Validate AGENTS.md is current
-```
+See [Quick Start](#quick-start) for the local server, [Testing](#testing) for tests and API probes, [Git Workflow](#git-workflow) for branch comparisons and [Pi orientation](#pi-orientation) for regenerating `AGENTS.md`.
 
 ## Quality Checklist
 
@@ -369,6 +283,7 @@ When the user's request matches an available skill, invoke it via the Skill tool
 
 Key routing rules:
 
+- Jira and Confluence → follow [Atlassian](#atlassian). Where installed, use PM Skills with `atlassian-admin`, `confluence-expert` or `atlassian-templates` as appropriate.
 - Product ideas/brainstorming → invoke /office-hours
 - Strategy/scope → invoke /plan-ceo-review
 - Architecture → invoke /plan-eng-review

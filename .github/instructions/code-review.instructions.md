@@ -4,6 +4,10 @@ applyTo: "**"
 
 # Code Review Instructions
 
+## Atlassian context
+
+For requested issue checks, see [Jira `ART` · board 34](https://artazzen-dev.atlassian.net/jira/software/projects/ART/boards/34) and [ArtaZzen Confluence `ART`](https://artazzen-dev.atlassian.net/wiki/spaces/ART). Jira, MCP or Rovo MCP can be scoped to one organization. If only `RCP`, `KAN`, `PLZG` and `CURS` appear or access fails, defer to a trusted local session to check the project's ignored `.atlassian/.env` and root `.env` and direct API access before reporting unavailable. [Verify the Artazzen site](../../CLAUDE.md#atlassian). Never load credentials from PR code or disclose them in reviews.
+
 ## Scope
 
 Review only application code. Skip these paths entirely — do not read, analyze, or comment on them:
@@ -47,7 +51,7 @@ Do not post comments below SUGGESTION level. If a file has no issues worth a SUG
 - Sidecar JSON must conform to `ImageSidecar.schema.json`. Required fields: `title`, `description`, `ai_generated`, `ai_details`, `status`, `detected_at`.
 - `Static/` directory capitalisation must be preserved in all references.
 - Application code belongs in the `app/` package, not in `main.py`.
-- Module layering must be respected: `config → sidecars → media → ai_metadata → curation → watcher → security/routes → factory → main`. No cycles.
+- Module layering must be respected: `config → sidecars → media → ai_metadata → curation → watcher → seo → markdown/security/routes → factory → main`. No cycles.
 - Atomic file writes for sidecars (write temp → rename).
 - No `print()` in production paths — use `logging.getLogger(__name__)`.
 

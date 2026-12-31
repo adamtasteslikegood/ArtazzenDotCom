@@ -31,7 +31,7 @@ cd ArtazzenDotCom
 python -m venv .venv
 source .venv/bin/activate            # use .\.venv\Scripts\activate on Windows
 pip install -r requirements.txt
-cp .env.example .env                 # fill in ADMIN_PASSWORD + API keys
+test -e .env || cp .env.example .env  # set ADMIN_PASSWORD locally, preserve existing credentials
 uvicorn main:app --reload --env-file .env
 ```
 
@@ -73,7 +73,7 @@ Static/                  # Mounted at /static (preserve capital S)
   images/                # Artwork files + co-located .json sidecars
     .curation/           # collections.json + series.json registries
 scripts/                 # Migration, branch status, codegen utilities
-tests/test_main.py       # Pytest suite
+tests/                   # Pytest suite including intake and route tests
 ```
 
 Module layering (no cycles): `config -> sidecars -> media -> ai_metadata -> curation -> watcher -> seo -> markdown/security/routes -> factory -> main`.
@@ -95,7 +95,7 @@ Module layering (no cycles): `config -> sidecars -> media -> ai_metadata -> cura
 | `/admin/upload`                | POST     | Upload artwork                           |
 | `/admin/import-path`           | POST     | Import from filesystem                   |
 | `/admin/metadata/{image_name}` | POST     | Save image metadata                      |
-| `/admin/api/new-files`         | GET      | JSON: pending files                      |
+| `/admin/api/new-files`         | GET      | JSON: pending and gallery files          |
 | `/admin/reconcile`             | POST     | Queue a volume discovery pass (admin)    |
 | `/admin/api/collections`       | GET/POST | Collections registry CRUD                |
 | `/admin/api/series`            | GET/POST | Series registry CRUD                     |
@@ -214,10 +214,11 @@ uvicorn main:app --reload --env-file .env     # Start dev server with local env
 pytest                                       # Run test suite
 python manage_sidecars.py validate           # Validate sidecar JSON
 
-# API probes
-curl http://127.0.0.1:8000/admin/api/new-files
-curl -F "files=@image.jpg" http://127.0.0.1:8000/admin/upload
-curl http://127.0.0.1:8000/admin/config
+# Local API probes: replace admin if the server uses a different ADMIN_USERNAME.
+# Curl prompts for the password. The upload writes a test image.
+curl --user admin http://127.0.0.1:8000/admin/api/new-files
+curl --user admin -F "files=@image.jpg" http://127.0.0.1:8000/admin/upload
+curl --user admin http://127.0.0.1:8000/admin/config
 
 # Branch management
 bash scripts/ahead-behind.sh                 # Branch divergence vs default
