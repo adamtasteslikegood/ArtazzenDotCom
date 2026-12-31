@@ -198,3 +198,40 @@ def test_shuffle_drops_old_picks_and_failed_thumbnails(page: Page) -> None:
     expect(grid).not_to_contain_text(good["title"])
     expect(page.locator("#shuffle")).to_be_enabled()
     expect(page.locator("#query")).to_be_enabled()
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_masthead_keeps_controls_clear_with_a_scrollbar(page: Page, theme: str) -> None:
+    page.emulate_media(color_scheme=theme)
+    page.set_viewport_size({"width": 320, "height": 640})
+    page.goto("/")
+    page.add_style_tag(
+        content="html{scrollbar-gutter:stable} ::-webkit-scrollbar{width:15px}"
+    )
+    brand = page.locator(".brand").bounding_box()
+    gallery = page.locator(".tools a").bounding_box()
+    expect(page.locator(".brand")).to_have_css("column-gap", "4px")
+    assert gallery["x"] - (brand["x"] + brand["width"]) >= 8
+    assert page.locator(".masthead a, .masthead button").evaluate_all(
+        "items => items.every(el => el.offsetWidth >= 44 && el.offsetHeight >= 44)"
+    )
+    assert page.locator("#theme").evaluate(
+        "el => el.getBoundingClientRect().right <= document.body.clientWidth"
+    )
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(page.locator(".brand")).to_have_css("font-size", "27px")
+
+
+@pytest.mark.parametrize("width", [901, 1440, 1600, 1920])
+def test_desktop_chat_keeps_composer_in_place(page: Page, width: int) -> None:
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto("/")
+    form = page.locator("#composer")
+    top = form.bounding_box()["y"]
+    page.locator("#chat-mode").click()
+    expect(page.locator("#title")).to_have_text("Ask Artazzen.")
+    assert page.locator("#title").evaluate(
+        """el => el.scrollWidth <= el.clientWidth &&
+            el.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(el).lineHeight))"""
+    )
+    assert form.bounding_box()["y"] == pytest.approx(top, abs=1)

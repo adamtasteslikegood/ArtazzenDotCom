@@ -126,10 +126,18 @@ svg {
 .dark .hero::before, .dark .hero::after { opacity: 0.78; }
 .hero .column { width: min(54%, 740px); }
 .hero h1 {
-  font-size: clamp(76px, 7.6vw, 128px);
+  --title-size: clamp(76px, 7.6vw, 128px);
+  font-size: var(--title-size);
   line-height: .96;
   letter-spacing: -.02em;
   margin-bottom: 32px;
+}
+@media (min-width: 901px) {
+  /* Cap the longer title but reserve the same vertical space as Search. */
+  .chat .hero h1 {
+    font-size: min(var(--title-size), 112px);
+    line-height: calc(var(--title-size) * .96);
+  }
 }
 #composer {
   display: flex;
@@ -300,6 +308,10 @@ footer.wrap {
 }
 @media (max-width: 600px) {
   .works { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+}
+@media (max-width: 339px) {
+  .masthead .wrap { column-gap: 8px; }
+  .masthead .brand { font-size: 24px; gap: 4px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
